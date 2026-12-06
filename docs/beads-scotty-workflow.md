@@ -116,8 +116,10 @@ prerequisites. Merely answering the decision does not start a factory worker.
    owned active work, work in review, `bd blocked`, `bd ready`, live workers and
    unresolved GitHub review threads before claiming something new.
 2. **Prepare the ticket.** Record requirements, acceptance criteria, explicit
-   `factory_paths`, prerequisites and the next action. Preserve other owners'
-   active work. Do not copy secrets or application data into tasks or examples.
+   `factory_paths`, prerequisites and the next action. For observable changes,
+   identify the environment and the expected result the screenshot should show.
+   Preserve other owners' active work. Do not copy secrets or application data
+   into tasks or examples.
 3. **Handle product decisions.** Create a separate `decision` with a concrete
    question, recommendation, alternatives and effect on scope. Add
    `bd dep add DEPENDENT DECISION`. A substantive close reason records the
@@ -130,7 +132,8 @@ prerequisites. Merely answering the decision does not start a factory worker.
    implementation slots.
 5. **Test and review the exact revision.** The worker implements; deterministic
    gates run; a separate review session checks the actual commit. Fix findings,
-   rerun checks and review the changed revision. Do not manufacture approval
+   rerun checks and review the changed revision. Apply the screenshot requirement
+   below before approval. Do not manufacture approval
    metadata or treat an old approval as applying to a new commit.
 6. **Integrate according to project mode.** In `source-review`, the source change
    stays tested/reviewed on its branch. `source-integrate` additionally requires
@@ -141,6 +144,27 @@ prerequisites. Merely answering the decision does not start a factory worker.
    exists. Close only owned work whose completion/integration has been verified.
    The current pilot integrates locally and does not automatically create/push
    GitHub PRs. Follow repository authorization for Git/Dolt remote sync.
+
+### Screenshot evidence
+
+For changes with observable behavior, the implementation agent exercises the
+acceptance scenario on the running system and captures the action and expected
+result. Use the running website, an iOS Simulator, a terminal session for CLI
+behavior, or the GitHub Actions run for CI changes. For Actions, show the run
+revision and the affected job or step. Use synthetic data and keep private
+information and credentials out of screenshots.
+
+The factory stores captures under `<state_dir>/jobs/<job-id>/evidence/<revision>/`.
+Use descriptive PNG filenames. The reviewer inspects the captures alongside
+the exact committed revision. Capture fresh evidence after changes made during
+the fix loop. Prose-only edits and other changes with no observable behavior can
+be marked as not applicable in review. Automated gates still run as usual.
+
+If evidence is missing or cannot be inspected, the job stays blocked at review
+with `screenshot_evidence_missing`. If the environment is available outside the
+worker, capture the same revision there, place the PNGs in that revision's
+evidence directory, and resume review. Keep any CI trigger within the project's
+existing authorization.
 
 Automated E2E tests belong to the agents. The owner periodically validates a
 coherent product flow using a short scenario pack with expected outcomes and

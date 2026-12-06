@@ -3,6 +3,7 @@
 **From a ticket to a reviewed commit.**
 
 Run feature tickets through local agents, tests and independent review.
+Observable changes require [screenshots of the working behavior](docs/beads-scotty-workflow.md#screenshot-evidence) before review can approve them.
 Track tokens and estimated cost by ticket, runtime and model.
 
 [![Release](https://img.shields.io/github/v/release/bucholcm/software-factory)](https://github.com/bucholcm/software-factory/releases/latest)

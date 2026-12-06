@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,11 +25,27 @@ SCHEMA = {
         "status": {"type": "string", "enum": ["completed", "blocked", "failed"]},
         "review_result": {"type": "string", "enum": ["approved", "changes_requested", "not_applicable"]},
         "question": {"type": "string"},
+        "screenshot_evidence": {"type": "string", "enum": ["verified", "not_applicable", "missing"]},
         "findings": {"type": "array", "items": {"type": "object", "additionalProperties": False,
             "properties": {"file": {"type": "string"}, "line": {"type": "integer"},
                            "detail": {"type": "string"}}, "required": ["file", "line", "detail"]}},
-    }, "required": ["status", "review_result", "findings", "question"],
+    }, "required": ["status", "review_result", "findings", "question", "screenshot_evidence"],
 }
+
+
+def _screenshots(directory):
+    if directory.is_symlink():
+        return []
+    screenshots = []
+    for path in sorted(directory.glob("*.png")):
+        if (path.is_symlink() or not path.is_file()
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}\.png", path.name)
+                or not 8 < path.stat().st_size <= 20 * 1024 * 1024):
+            continue
+        with path.open("rb") as stream:
+            if stream.read(8) == b"\x89PNG\r\n\x1a\n":
+                screenshots.append(path)
+    return screenshots
 
 
 def safe_changed_paths(repo):
@@ -94,7 +111,9 @@ def _prompt(job):
         "You are an independent reviewer." if review else "Implement this approved task in the isolated worktree.",
         "Read repository instructions. Financial providers stay read-only; imports require human approval.",
         "Never read local private databases, .env, secrets, provider credentials or real financial state.",
-        "Do not mutate Beads, commit, push, merge, launch other agents, change permissions, or start services.",
+        "Do not mutate Beads, commit, push, merge, launch other agents, or change permissions.",
+        "Do not start services during review or start shared services. During implementation you may run the app "
+        "locally in isolation with synthetic data for verification and stop it afterward.",
         "The supervisor owns commits, quality gates, independent review and integration.",
         "The supervisor prepares configured dependencies before this session. Do not install or upgrade dependencies.",
         "Use targeted offline checks; report missing tools as a failure, not as a product decision.",
@@ -111,7 +130,12 @@ def _prompt(job):
         lines += ["Read-only review of exact SHA " + job["revision"],
                   "Compare against " + job["payload"]["base_revision"] + ". Check requirements, diff, regressions and privacy.",
                   "Do not edit files. Report actionable findings with relative file, line and concise explanation.",
-                  "Set review_result approved or changes_requested. Approval requires no actionable findings."]
+                  "Set review_result approved or changes_requested. Approval requires no actionable findings.",
+                  "For observable behavior changes, inspect the actual screenshots and verify they show the changed behavior",
+                  "working for this revision. Set screenshot_evidence verified only after inspecting them.",
+                  "Use not_applicable only if the change has no observable behavior to demonstrate, such as a prose-only edit.",
+                  "Set screenshot_evidence missing if proof is absent, insufficient, from another revision, or cannot be inspected.",
+                  "Report screenshot availability separately from code findings. The factory blocks approval if evidence is missing."]
     elif job["stage"] == "fixing":
         if job.get("outcome", {}).get("blocker") in {"quality_gate_failed", "security_gate_failed"}:
             lines += ["The deterministic quality gate failed. Reproduce the relevant failure with focused offline checks on synthetic data,",
@@ -204,6 +228,29 @@ def _agent(job, config, result_path):
     schema_path = result_path.parent / "schema.json"
     write_json(schema_path, SCHEMA)
     prompt = _prompt(job)
+    scratch = result_path.parent / "agent-scratch"
+    evidence_root = result_path.parent.parent / "evidence"
+    review_images = []
+    if review:
+        review_images = _screenshots(evidence_root / job["revision"])
+        prompt += "\nAttached screenshots for this revision, in order: " + (
+            ", ".join(path.name for path in review_images) or "none"
+        )
+    else:
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        prompt += (
+            "\nDefinition of done for observable behavior: exercise the changed behavior on a running system "
+            "with synthetic data and capture PNG screenshots showing the input or action and its expected result. "
+            "Use the running website, an iOS Simulator, the relevant GitHub Actions run (show workflow, job or step and revision), "
+            "or a running terminal tool when appropriate. "
+            f"Use descriptive PNG filenames and save the captures directly in {scratch}. "
+            "Save only the screenshots needed to prove the acceptance scenario. "
+            "Capture the final implementation after all edits. "
+            "Use only available, authorized verification environments and keep credentials and private data out of captures. "
+            "Set screenshot_evidence verified if you captured proof, missing if the environment or capture tooling "
+            "is unavailable, or not_applicable for changes with no observable behavior. "
+            "Proceed with implementation so review can assess the evidence."
+        )
     if job["stage"] == "fixing":
         prompt += "\nConfigured quality gate argv (supervisor context; use focused offline checks instead of installer-bearing commands): " + json.dumps(config.get("quality_gates", []))
         prompt += "\nConfigured security gate argv (supervisor context): " + json.dumps(config.get("security_gates", []))
@@ -220,6 +267,10 @@ def _agent(job, config, result_path):
                 "--output-schema", str(schema_path), "--output-last-message", str(raw_path), "-"]
         if requested_model:
             argv[2:2] = ['--model', requested_model]
+        if review_images:
+            argv[2:2] = ["--image", *(str(path) for path in review_images)]
+        if not review:
+            argv[-1:-1] = ["--add-dir", str(scratch)]
         try:
             run = run_agent(argv, cwd=job["worktree"], prompt=prompt, env=env, collector=collector,
                             timeout=config.get("agent_timeout_seconds", 900))
@@ -255,6 +306,10 @@ def _agent(job, config, result_path):
         run_index = core.index("run")
         if requested_model:
             core[run_index + 1:run_index + 1] = ["--model", requested_model]
+        for path in review_images:
+            core += ["--file", str(path)]
+        if review_images:
+            core += ["--"]
         core.append(prompt + "\nResponse schema: " + json.dumps(SCHEMA))
         argv = core if review else _seatbelt_opencode_argv(job, result_path, core)
         try:
@@ -292,6 +347,12 @@ def _agent(job, config, result_path):
             raise RuntimeError("invalid_review")
         if verdict == "approved" and findings:
             raise RuntimeError("inconsistent_review")
+        evidence = response.get("screenshot_evidence")
+        if verdict == "approved" and (
+                evidence not in ("verified", "not_applicable")
+                or (evidence == "verified" and not review_images)):
+            write_json(result_path, {"status": "blocked", "blocker": "screenshot_evidence_missing"})
+            return
         safe = []
         for item in findings[:30]:
             path = str(item.get("file", ""))
@@ -315,7 +376,14 @@ def _agent(job, config, result_path):
         committed = git(job["worktree"], "diff", "--name-only", "--no-renames",
                         job["payload"].get("base_revision", "HEAD"), "HEAD").splitlines()
         verify_paths(job["worktree"], committed, allowed)
-        write_json(result_path, {"status": "completed", "revision": git(job["worktree"], "rev-parse", "HEAD")})
+        revision = git(job["worktree"], "rev-parse", "HEAD")
+        screenshots = _screenshots(scratch)
+        if screenshots:
+            destination = evidence_root / revision
+            destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for path in screenshots:
+                shutil.copyfile(path, destination / path.name)
+        write_json(result_path, {"status": "completed", "revision": revision})
 
 
 def _gates(job, config, result_path):
