@@ -30,7 +30,10 @@ and verified implementation/test/review milestones for the current revision.
 Fixes invalidate the affected milestones and show a new verification cycle.
 Retry waits, blocked work, stale supervisors and reviewed branches have distinct
 states. A coordinator can be idle between polls while its worker is running.
-Use `--interval 1` for a timer that refreshes every second. The same read-only
+The activity indicator animates every second in an interactive terminal; status
+data refreshes every five seconds by default. Press `r` to refresh immediately,
+`a` to toggle completed history, or `q` to close the panel. Use `--interval 1`
+to refresh status data every second. The same read-only
 progress projection is available in `factory status` JSON. New model attempts
 record runtime token usage and show known totals/coverage in the panel, alongside
 explicit API-equivalent cost estimates. Model provenance, missing historical
@@ -38,7 +41,8 @@ data and partial costs remain visible; see the [usage and cost guide](usage-and-
 Use `$factory usage [ID]` or `/factory usage [ID]` for the read-only report.
 Repeat `--config` to show an application factory and its repair supervisor in
 one view. Active work is shown first, followed by waiting or blocked jobs; the
-panel keeps four jobs visible while JSON status includes the full history.
+panel hides completed and delivery-ready jobs by default and shows up to four
+other jobs; `a` shows the full history. JSON status includes the full history.
 
 To open it beside the current pane in Herdr:
 

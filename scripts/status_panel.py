@@ -10,6 +10,9 @@ from decimal import Decimal
 from pathlib import Path
 import sys
 import time
+import select
+import termios
+import tty
 
 from factory.cli import status
 from factory.config import load
@@ -78,7 +81,7 @@ def combine(projects):
     return value, " + ".join(name for name, _ in projects)
 
 
-def render(snapshot, project, *, color=False, now=None):
+def render(snapshot, project, *, color=False, now=None, show_all=False):
     now = time.time() if now is None else now
     def tint(text, code):
         return f"\033[{code}m{text}\033[0m" if color else text
@@ -107,15 +110,20 @@ def render(snapshot, project, *, color=False, now=None):
     updated = snapshot.get("updated_at")
     if isinstance(updated, (int, float)):
         lines += [f"Heartbeat    {max(0, int(now - updated))}s ago", ""]
-    jobs = snapshot.get("jobs", [])
-    lines += [tint(f"JOBS ({min(len(jobs), 4)}/{len(jobs)} shown)", "1;37")]
+    all_jobs = snapshot.get("jobs", [])
+    jobs = all_jobs if show_all else [job for job in all_jobs
+        if job.get("progress", {}).get("activity") not in {"completed", "ready_for_delivery"}
+        or job.get("progress", {}).get("worker_alive")
+        or job.get("progress", {}).get("owned_group_alive")]
+    limit = len(jobs) if show_all else 4
+    lines += [tint(f"JOBS ({min(len(jobs), limit)}/{len(jobs)} shown; {len(all_jobs) - len(jobs)} completed hidden)", "1;37")]
     if not jobs:
-        lines += ["No jobs submitted. Ready for a project ticket."]
+        lines += ["No current jobs. Press a to show history." if all_jobs else "No jobs submitted. Ready for a project ticket."]
     def priority(job):
         activity = job.get("progress", {}).get("activity", "")
         return (0 if activity.startswith(("working", "orphaned_worker")) else 1 if activity in {"queued", "retry_wait", "reconciling", "supervisor_unavailable"}
                 else 2 if activity.startswith(("blocked", "failed")) else 3 if activity == "ready_for_delivery" else 4)
-    for job in sorted(reversed(jobs), key=priority)[:4]:
+    for job in sorted(reversed(jobs), key=priority)[:limit]:
         progress = job.get("progress", {})
         gate_states = {item["name"]: item["state"] for item in progress.get("milestones", [])}
         tests_label = "passed" if gate_states.get("tests") == "passed" else "pending"
@@ -149,7 +157,7 @@ def render(snapshot, project, *, color=False, now=None):
               "", "─" * 64,
               "Codex       $factory TICKET  /  $factory status",
               "OpenCode    /factory TICKET  /  /factory status", "",
-              datetime.fromtimestamp(now).strftime("%H:%M:%S") + "  ·  Ctrl+C closes this view, not the supervisor"]
+              datetime.fromtimestamp(now).strftime("%H:%M:%S") + "  ·  [r] refresh  [a] show all/fewer  [q] quit"]
     return "\n".join(lines)
 
 
@@ -162,23 +170,45 @@ def main():
     args = parser.parse_args()
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not args.once
+    original = termios.tcgetattr(sys.stdin) if interactive else None
+    show_all = False
+    next_refresh = 0
     try:
+        if interactive:
+            tty.setcbreak(sys.stdin.fileno())
         while True:
-            projects = []
-            for path in dict.fromkeys(args.config):
-                config = load(path)
-                name = config.get("role") or Path(config["repo"]).name
-                projects.append((name, status(config)))
-            snapshot, name = combine(projects)
+            if time.monotonic() >= next_refresh:
+                projects = []
+                for path in dict.fromkeys(args.config):
+                    config = load(path)
+                    name = config.get("role") or Path(config["repo"]).name
+                    projects.append((name, status(config)))
+                snapshot, name = combine(projects)
+                next_refresh = time.monotonic() + args.interval
             color = sys.stdout.isatty() and not args.plain
-            if color and not args.once:
+            if sys.stdout.isatty() and not args.once:
                 print("\033[2J\033[H", end="")
-            print(render(snapshot, name, color=color), flush=True)
+            print(render(snapshot, name, color=color, show_all=show_all), flush=True)
             if args.once:
                 break
-            time.sleep(args.interval)
+            if interactive:
+                ready, _, _ = select.select([sys.stdin], [], [], min(1, max(0, next_refresh - time.monotonic())))
+                if ready:
+                    key = sys.stdin.read(1).lower()
+                    if key == "q":
+                        break
+                    if key == "a":
+                        show_all = not show_all
+                    if key == "r":
+                        next_refresh = 0
+            else:
+                time.sleep(args.interval)
     except KeyboardInterrupt:
         pass
+    finally:
+        if original is not None:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, original)
 
 
 if __name__ == "__main__":
