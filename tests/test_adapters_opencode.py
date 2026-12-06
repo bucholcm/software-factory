@@ -17,7 +17,8 @@ def run(repo, *args):
 
 
 def completed_response(**extra):
-    payload = {"status": "completed", "summary": "synthetic", "review_result": "not_applicable"}
+    payload = {"status": "completed", "summary": "synthetic", "review_result": "not_applicable",
+               "screenshot_evidence": "not_applicable"}
     payload.update(extra)
     return json.dumps(payload)
 
@@ -85,6 +86,30 @@ class OpenCodeImplementationTests(unittest.TestCase):
             _agent(self.job("reviewing"), self.config(opencode_model="provider/model"), self.attempt / "result.json")
         self.assertIn("--model", agent.call_args.args[0])
         self.assertIn("provider/model", agent.call_args.args[0])
+
+    def test_review_approval_requires_evidence_for_the_current_revision(self):
+        result = self.attempt / "result.json"
+        evidence = self.root / "evidence"
+        prior = evidence / ("0" * 40)
+        prior.mkdir(parents=True)
+        screenshot = b"\x89PNG\r\n\x1a\n" + b"synthetic test payload"
+        (prior / "scenario.png").write_bytes(screenshot)
+
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=completed_response(review_result="approved", screenshot_evidence="verified"))) as agent:
+            _agent(self.job("reviewing"), self.config(), result)
+            self.assertEqual(json.loads(result.read_text()), {
+                "status": "blocked", "blocker": "screenshot_evidence_missing",
+            })
+            self.assertNotIn("--file", agent.call_args.args[0])
+
+            current = evidence / self.base
+            current.mkdir()
+            capture = current / "scenario.png"
+            capture.write_bytes(screenshot)
+            _agent(self.job("reviewing"), self.config(), result)
+            self.assertEqual(json.loads(result.read_text())["review_result"], "approved")
+            self.assertIn(str(capture), agent.call_args.args[0])
 
     def test_legacy_probe_cannot_invoke_executable_or_claim_verification(self):
         canary = self.root / "called"
@@ -202,7 +227,12 @@ class SeatbeltEnforcementTests(unittest.TestCase):
 
         def fake_run(argv, **kwargs):
             captured["argv"] = argv
-            return subprocess.CompletedProcess(argv, 0, stdout=completed_response(), stderr="")
+            (self.repo / "NOTES.md").write_text("implemented\n")
+            capture = self.attempt / "agent-scratch" / "scenario.png"
+            capture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"synthetic test payload")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=completed_response(screenshot_evidence="verified"), stderr=""
+            )
 
         config = {
             "opencode_executable": "opencode",
@@ -212,6 +242,10 @@ class SeatbeltEnforcementTests(unittest.TestCase):
         with patch("factory.adapters.run_agent", side_effect=fake_run):
             _agent(self.job(), config, self.attempt / "result.json")
 
+        revision = json.loads((self.attempt / "result.json").read_text())["revision"]
+        self.assertNotEqual(revision, self.base)
+        self.assertTrue((self.root / "evidence" / revision / "scenario.png").is_file())
+        self.assertFalse((self.repo / "scenario.png").exists())
         argv = captured["argv"]
         self.assertEqual(argv[0], "sandbox-exec")
         pairs = {}

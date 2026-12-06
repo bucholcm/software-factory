@@ -35,6 +35,7 @@ def public_jobs(jobs):
         value["decision_id"] = job.get("payload", {}).get("decision_id", "")
         value["next_action"] = ("answer_product_decision" if value["decision_id"] and value["stage"] == "blocked"
                                 else "enable_code_integration_or_keep_branch" if value["blocker"] == "integration_policy_gate"
+                                else "provide_screenshot_evidence_then_resume" if value["blocker"] == "screenshot_evidence_missing"
                                 else "repair_project_environment_then_resume" if value["blocker"].startswith("environment_")
                                 else "await_runtime_recovery" if value["blocker"]
                                 else "await_task" if value["stage"] == "integrated" else value["stage"])
