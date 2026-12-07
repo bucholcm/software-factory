@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Stage the committed OpenCode Seatbelt profile (`factory/sandbox/opencode-macos.sb`)
+  into runtime artifacts and verify its integrity, so staged OpenCode
+  implementation jobs start instead of failing with
+  `opencode_sandbox_profile_missing`.
+
 ## 0.1.4 — 2026-12-07
 
 - Enable native OpenCode implementation on macOS with the packaged Seatbelt

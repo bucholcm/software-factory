@@ -26,6 +26,11 @@ from .worker import process_matches
 
 SHA = re.compile(r"[0-9a-f]{40}")
 
+# The Seatbelt profile is not a Python module but the OpenCode implementation
+# runtime cannot start without it; stage it with the modules so a staged
+# artifact is self-contained.
+SANDBOX_PROFILE = "factory/sandbox/opencode-macos.sb"
+
 
 def _hash(value):
     return hashlib.sha256(value).hexdigest()
@@ -91,7 +96,13 @@ def _verify_artifact(path, revision, expected_files=None):
         raise ValueError("runtime_artifact_changed")
     for name, checksum in files.items():
         relative = PurePosixPath(name)
-        if len(relative.parts) != 2 or relative.parts[0] != "factory" or relative.suffix != ".py":
+        if name == SANDBOX_PROFILE:
+            valid_shape = (len(relative.parts) == 3 and relative.parts[:2] == ("factory", "sandbox")
+                           and relative.suffix == ".sb")
+        else:
+            valid_shape = (len(relative.parts) == 2 and relative.parts[0] == "factory"
+                           and relative.suffix == ".py")
+        if not valid_shape:
             raise ValueError("runtime_artifact_invalid")
         if _hash((path / name).read_bytes()) != checksum:
             raise ValueError("runtime_artifact_changed")
@@ -112,6 +123,7 @@ def stage_runtime(source, state_dir, revision=None):
     root = _private_directory(Path(state_dir).resolve() / "runtimes")
     destination = root / revision
     contents = {}
+    extra = {}
     for entry in _git_bytes(source, "ls-tree", "-rz", revision, "--", "factory").split(b"\0"):
         if not entry:
             continue
@@ -119,6 +131,14 @@ def stage_runtime(source, state_dir, revision=None):
         mode, kind, object_id = metadata.decode("ascii").split()
         name = raw_name.decode("utf-8")
         relative = PurePosixPath(name)
+        if name == SANDBOX_PROFILE:
+            if mode != "100644" or kind != "blob":
+                raise ValueError("runtime_source_entry_invalid")
+            content = _git_bytes(source, "cat-file", "blob", object_id)
+            if len(content) > 4 * 1024 * 1024:
+                raise ValueError("runtime_module_too_large")
+            extra[name] = content
+            continue
         if relative.suffix != ".py":
             continue
         if len(relative.parts) != 2 or relative.parts[0] != "factory" or mode not in {"100644", "100755"} or kind != "blob":
@@ -128,6 +148,7 @@ def stage_runtime(source, state_dir, revision=None):
             raise ValueError("runtime_module_too_large")
         contents[name] = content
     files = {name: _hash(content) for name, content in contents.items()}
+    files.update({name: _hash(content) for name, content in extra.items()})
     if "factory/__init__.py" not in files or "factory/__main__.py" not in files:
         raise ValueError("runtime_source_incomplete")
     if destination.exists() or destination.is_symlink():
@@ -137,6 +158,10 @@ def stage_runtime(source, state_dir, revision=None):
         modules = _private_directory(staging / "factory")
         for name, content in contents.items():
             _write_bytes(modules / PurePosixPath(name).name, content)
+        if extra:
+            sandbox = _private_directory(staging / SANDBOX_PROFILE.rpartition("/")[0])
+            for name, content in extra.items():
+                _write_bytes(sandbox / PurePosixPath(name).name, content)
         write_json(staging / "manifest.json", {"schema_version": 1, "revision": revision, "files": files})
         _verify_artifact(staging, revision)
         os.replace(staging, destination)
