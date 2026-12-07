@@ -67,6 +67,20 @@ advance the job. Running a command manually does not create those receipts.
 
 ## Operational feedback
 
+### Regression checks for fixes
+
+For behavior bugs, reproduce the reported failure through the normal entry
+point with safe test data. Add or extend a regression check in a suite that
+runs in a regular quality gate or CI. Run the same check against the broken
+behavior and the fix. The first run should fail for the reported reason, and
+the second should pass. When automation is infeasible, document the reason,
+the steps to reproduce, and the expected result so the check can be repeated.
+
+Independent review checks that the regression covers the reported failure and
+will run again. Missing or ineffective coverage is grounds to request changes.
+
+### Incident tracking
+
 Every failed adapter attempt records an incident in the private execution
 SQLite database. Records contain stage, a bounded error code, command index,
 exit code, project revision and counters. They exclude raw output, task text,

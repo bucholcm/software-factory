@@ -146,6 +146,22 @@ def _prompt(job):
             lines += ["Fix these review findings:", findings.read_text()]
     else:
         lines += ["Set review_result not_applicable; findings may be empty."]
+    if review:
+        lines += [
+            "For each behavior bug fixed by this revision, verify that a regression check exercises the reported failure",
+            "through its normal entry point and is run by a regular test or CI gate.",
+            "Confirm that the check distinguishes the broken behavior from the fix. Run the focused check when possible.",
+            "Report missing or ineffective regression coverage as an actionable finding and request changes.",
+            "If automation is infeasible, require a documented repeatable check with reproduction steps, expected result, and reason.",
+        ]
+    else:
+        lines += [
+            "For each behavior bug you fix, reproduce the reported failure through its normal entry point using safe test data.",
+            "Add or extend a regression check and run it against the broken behavior and the fix.",
+            "Confirm the check fails for the reported reason before the fix and passes after it.",
+            "Put the check in a suite run by an existing quality gate or the project's regular CI.",
+            "If automation is infeasible, document a repeatable check with reproduction steps, expected result, and reason.",
+        ]
     return "\n".join(lines)
 
 

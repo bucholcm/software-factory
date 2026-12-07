@@ -249,6 +249,29 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(0, starts)
             self.assertTrue(all(call.args[0]["stage"] == "testing" for call in launch.call_args_list))
 
+    def test_completion_uses_durable_identity_over_process_discovery(self):
+        supervisor = self.supervisor()
+        job = self.enqueue(supervisor)
+        attempt_dir = self.state / "jobs" / job["id"] / "implementing-1-100"
+        attempt_dir.mkdir(parents=True)
+        job = supervisor.store.update(job["id"], attempt=1, attempt_dir=str(attempt_dir),
+                                      started_at=time.time() - 1)
+        discovered = {"pid": 123456, "identity": "a" * 64}
+        receipt = {"pid": 123456, "identity": "b" * 64}
+
+        def publish(spec_path):
+            atomic_json(attempt_dir / "identity.json", receipt)
+            atomic_json(attempt_dir / "completion.json", dict(receipt, result=result_for(job)))
+            return discovered
+
+        with patch.object(supervisor, "_find_launch", side_effect=publish), patch(
+            "factory.supervisor.process_matches", return_value=False
+        ), patch("factory.supervisor.group_exists", return_value=False):
+            self.assertFalse(supervisor._reconcile(job))
+        updated = supervisor.store.get(job["id"])
+        self.assertEqual("testing", updated["stage"])
+        self.assertEqual(REVISION, updated["revision"])
+
     def test_completion_requires_exact_durable_identity_after_publication(self):
         for forged in ({"pid": 654321, "identity": "a" * 64},
                        {"pid": 123456, "identity": "b" * 64},
