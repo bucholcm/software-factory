@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.4 — 2026-12-07
+
+- Enable native OpenCode implementation on macOS with the packaged Seatbelt
+  sandbox.
+- Require screenshot evidence for observable changes. Store captures by
+  revision and attach them to independent review.
+- Require regression checks for bug fixes. Verify that each check fails before
+  the fix, passes afterward, and runs in a regular quality gate or CI suite.
+- Animate the terminal activity indicator and add keys to refresh, toggle
+  completed history, and quit.
+- Fix a supervisor race that could reject valid worker completion when process
+  discovery and the durable identity receipt differed.
+- Update the README, workflow diagrams, and operations guide.
+
 ## 0.1.3 — 2026-11-24
 
 - Collect bounded, private Codex/OpenCode token diagnostics per attempt, stage,
