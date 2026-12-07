@@ -60,9 +60,12 @@ messages or searches historical sessions. This session selection is not proof
 of the provider-side routed model or the identity used for every step. Missing
 metadata is explicit and is not filled from a requested model.
 
-Optional `codex_model` and `opencode_model` settings pass an explicit requested
-model to the corresponding CLI. They do not turn the requested identity into an
-observed identity, and existing model selection is unchanged when omitted.
+Optional `codex_model`, `opencode_model` and `opencode_review_model` settings
+pass an explicit requested model to the corresponding CLI. `opencode_review_model`
+applies only to OpenCode review runs and falls back to `opencode_model` when
+omitted. OpenCode implementation and fixing runs, and all Codex runs, keep using
+their existing model settings. These settings do not turn the requested identity
+into an observed identity, and existing model selection is unchanged when omitted.
 
 ## Coverage and persistence
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add optional `opencode_review_model` project configuration so OpenCode review
+  runs can request a different model than OpenCode implementation runs. Reviews
+  fall back to `opencode_model` when it is unset; Codex behavior is unchanged.
+
 ## 0.1.5 — 2026-12-12
 
 - Stage the committed OpenCode Seatbelt profile (`factory/sandbox/opencode-macos.sb`)

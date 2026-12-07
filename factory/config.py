@@ -96,7 +96,7 @@ def load(path):
         if not isinstance(assumption, dict) or set(assumption) != {'provider', 'model'}:
             raise ValueError('invalid_usage_price_assumptions')
         estimate_cost([], None, assumption)
-    for field in ('codex_model', 'opencode_model'):
+    for field in ('codex_model', 'opencode_model', 'opencode_review_model'):
         value = config.get(field)
         if value is not None and (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:+/-]{0,159}', value)
                                   or value.startswith(('sk-', 'ghp_', 'github_pat_')) or '..' in value.split('/')):
