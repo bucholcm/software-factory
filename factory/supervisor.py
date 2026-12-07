@@ -243,9 +243,8 @@ class Supervisor:
     def _reconcile(self, job) -> bool:
         """Return True while this attempt still owns a live process."""
         attempt_dir = Path(job["attempt_dir"])
-        identity = self._read_json(attempt_dir / "identity.json")
-        if not identity:
-            identity = self._find_launch(attempt_dir / "spec.json")
+        observed_receipt = self._read_json(attempt_dir / "identity.json")
+        identity = observed_receipt or self._find_launch(attempt_dir / "spec.json")
         if identity and isinstance(identity.get("pid"), int) and isinstance(identity.get("identity"), str):
             if job["pid"] != identity["pid"] or job["process_identity"] != identity["identity"]:
                 job = self.store.update(job["id"], pid=identity["pid"], process_identity=identity["identity"])
@@ -271,7 +270,8 @@ class Supervisor:
         if completion:
             # The wrapper publishes identity before completion. It can publish
             # both after our first identity read and exit before launch lookup;
-            # bind completion to the now-durable receipt, not that stale read.
+            # A process-table lookup is provisional. The wrapper's receipt
+            # binds completion, and an earlier receipt must still match it.
             durable_identity = self._read_json(attempt_dir / "identity.json")
 
             def binding(value):
@@ -283,7 +283,8 @@ class Supervisor:
 
             durable_binding = binding(durable_identity)
             if (durable_binding is None or binding(completion) != durable_binding
-                    or (identity is not None and binding(identity) != durable_binding)):
+                    or (observed_receipt is not None and binding(observed_receipt) != durable_binding)
+                    or (identity is not None and identity.get("pid") != durable_binding[0])):
                 self._block(job, "invalid_worker_completion")
                 return False
             self._finish(job, completion.get("result"))
