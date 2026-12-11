@@ -87,6 +87,33 @@ class OpenCodeImplementationTests(unittest.TestCase):
         self.assertIn("--model", agent.call_args.args[0])
         self.assertIn("provider/model", agent.call_args.args[0])
 
+    def test_changes_requested_without_actionable_findings_preserves_previous_review(self):
+        result = self.attempt / "result.json"
+        findings_path = self.attempt / "findings.json"
+        previous = json.dumps([{"file": "NOTES.md", "line": 1, "detail": "Prior finding"}])
+        findings_path.write_text(previous)
+        for findings, error in (
+            ([], "inconsistent_review"),
+            ([{"file": "NOTES.md", "line": 1, "detail": "   "}], "invalid_review_finding"),
+        ):
+            with self.subTest(findings=findings), patch(
+                "factory.adapters.run_agent", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=completed_response(review_result="changes_requested", findings=findings),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    _agent(self.job("reviewing"), self.config(), result)
+            self.assertEqual(findings_path.read_text(), previous)
+            self.assertFalse(result.exists())
+
+        actionable = [{"file": "NOTES.md", "line": 1, "detail": "Current finding"}]
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess(
+            [], 0, stdout=completed_response(review_result="changes_requested", findings=actionable),
+        )):
+            _agent(self.job("reviewing"), self.config(), result)
+        self.assertEqual(json.loads(findings_path.read_text()), actionable)
+        self.assertEqual(json.loads(result.read_text())["review_result"], "changes_requested")
+
     def test_review_approval_requires_evidence_for_the_current_revision(self):
         result = self.attempt / "result.json"
         evidence = self.root / "evidence"

@@ -130,7 +130,7 @@ def _prompt(job):
         lines += ["Read-only review of exact SHA " + job["revision"],
                   "Compare against " + job["payload"]["base_revision"] + ". Check requirements, diff, regressions and privacy.",
                   "Do not edit files. Report actionable findings with relative file, line and concise explanation.",
-                  "Set review_result approved or changes_requested. Approval requires no actionable findings.",
+                  "Set review_result approved only with no findings, or changes_requested with at least one actionable finding.",
                   "For observable behavior changes, inspect the actual screenshots and verify they show the changed behavior",
                   "working for this revision. Set screenshot_evidence verified only after inspecting them.",
                   "Use not_applicable only if the change has no observable behavior to demonstrate, such as a prose-only edit.",
@@ -361,7 +361,7 @@ def _agent(job, config, result_path):
         findings = response.get("findings", [])
         if verdict not in {"approved", "changes_requested"} or not isinstance(findings, list):
             raise RuntimeError("invalid_review")
-        if verdict == "approved" and findings:
+        if (verdict == "changes_requested") != bool(findings):
             raise RuntimeError("inconsistent_review")
         evidence = response.get("screenshot_evidence")
         if verdict == "approved" and (
@@ -372,7 +372,10 @@ def _agent(job, config, result_path):
         safe = []
         for item in findings[:30]:
             path = str(item.get("file", ""))
-            detail = str(item.get("detail", ""))[:1500]
+            detail = item.get("detail")
+            if not isinstance(detail, str) or not detail.strip():
+                raise RuntimeError("invalid_review_finding")
+            detail = detail.strip()[:1500]
             if (not path or Path(path).is_absolute() or ".." in Path(path).parts
                     or not git(job["worktree"], "ls-files", "--", path)
                     or re.search(r"(?i)(api[_ -]?key|secret|password|bearer|token)\s*[:=]", detail)):
