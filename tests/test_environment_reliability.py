@@ -231,7 +231,7 @@ class FeedbackTests(unittest.TestCase):
         self.config['reliability_sources'] = [str(self.root / 'other')]
         issues, calls = [], []
         def bd(config, action, *args, **kwargs):
-            self.assertEqual(self.config['reliability_tracker_repo'], config['repo'])
+            self.assertEqual(str(Path(self.config['reliability_tracker_repo']).resolve()), config['repo'])
             calls.append((action, args))
             if action == 'show':
                 return [issue for issue in issues if args == ('--id=' + issue['id'],)]
@@ -246,15 +246,21 @@ class FeedbackTests(unittest.TestCase):
                 return issue
         self.assertEqual(1, sync(self.config, bd)['updated'])
         self.assertEqual(0, sync(self.config, bd)['updated'])
+        index_path = self.root / 'state/reliability/beads-index.json'
+        old_index = json.loads(index_path.read_text())
+        for entry in old_index.values():
+            entry.pop('tracker_repo')
+        index_path.write_text(json.dumps(old_index))
+        self.assertEqual(1, sync(self.config, bd)['updated'])
         for attempt in ('attempt-2', 'attempt-3'):
             self.job['attempt_dir'] = attempt
             observe(self.store, self.job, self.failure)
             if attempt == 'attempt-3':
-                (self.root / 'state/reliability/beads-index.json').unlink()
+                index_path.unlink()
             else:
                 issues[0]['status'] = 'closed'
             self.assertEqual(1, sync(self.config, bd)['updated'])
-        self.assertEqual(1, sum(action == 'show' for action, _ in calls))
+        self.assertEqual(2, sum(action == 'show' for action, _ in calls))
         self.assertEqual(2, sum(action == 'list' for action, _ in calls))
         self.assertNotIn('search', [action for action, _ in calls])
         self.assertIn(('update', ('repair-1', '--status=open')), calls)

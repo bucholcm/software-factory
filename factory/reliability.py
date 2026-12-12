@@ -154,7 +154,8 @@ def sync(config, bd):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A CLI invocation and the supervisor may export concurrently.
     from .config import git
-    common = Path(git(target, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    tracker_repo = str(Path(target).resolve())
+    common = Path(git(tracker_repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     with (common / "factory-reliability-sync.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         report_value = report(config)
@@ -165,7 +166,7 @@ def sync(config, bd):
             index = {}
         if not isinstance(index, dict):
             index = {}
-        target_config = {**config, "repo": target}
+        target_config = {**config, "repo": tracker_repo}
         exported = 0
         groups = {}
         tracker_incidents = None
@@ -182,7 +183,8 @@ def sync(config, bd):
             if not isinstance(previous, dict):
                 previous = {}
             task_id = previous.get("task_id")
-            if task_id and previous.get("fingerprint") == fingerprint:
+            if (isinstance(task_id, str) and task_id and previous.get("tracker_repo") == tracker_repo
+                    and previous.get("fingerprint") == fingerprint):
                 continue
             issue = _indexed_tracker_issue(target_config, bd, key, task_id)
             if issue is None:
@@ -206,7 +208,7 @@ def sync(config, bd):
                            "--metadata=" + json.dumps({INCIDENT_KEY: key}), json_result=True)
                 task_id = issue["id"]
             bd(target_config, "update", task_id, "--set-metadata", "factory_reliability=" + json.dumps(summary, sort_keys=True))
-            index[key] = {"task_id": task_id, "fingerprint": fingerprint}
+            index[key] = {"task_id": task_id, "fingerprint": fingerprint, "tracker_repo": tracker_repo}
             write_json(index_path, index)
             exported += 1
     return {"status": "synced", "updated": exported, "unavailable_sources": report_value["unavailable_sources"]}
