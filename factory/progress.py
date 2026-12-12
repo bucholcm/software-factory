@@ -32,14 +32,14 @@ def project(job, snapshot, timeline, *, now, worker_alive=False, group_alive=Fal
             activity = "queued"
     elif stage in {"blocked", "failed"}:
         activity = stage + ("_worker_alive" if process_alive else "")
-    elif stage == "integrated":
+    elif stage in {"integrated", "retired"}:
         activity = "completed"
     elif stage == "ready":
         activity = "ready_for_delivery"
     else:
         activity = "unknown"
 
-    effective_stage = job.get("resume_stage") if stage in {"blocked", "failed"} else stage
+    effective_stage = (job.get("resume_stage") or stage) if stage in {"blocked", "failed", "retired"} else stage
     implemented = bool(job.get("revision")) and effective_stage not in {"implementing", "fixing"}
     tested = implemented and job.get("tests_passed") is True
     reviewed = tested and job.get("review_result") == "approved" and job.get("reviewed_revision") == job.get("revision")
@@ -53,7 +53,7 @@ def project(job, snapshot, timeline, *, now, worker_alive=False, group_alive=Fal
 
     start = timestamp(job.get("created_at")) or timestamp(timeline.get("first_started_at"))
     # Repeated ready-state policy updates must not keep increasing delivery time.
-    end = None
+    end = timestamp(job.get("updated_at")) if stage == "retired" else None
     if reviewed and stage in {"ready", "integrated"}:
         end = timestamp(timeline.get("integrated_at" if stage == "integrated" else "delivered_at")) or timestamp(job.get("updated_at"))
     attempt_start = timestamp(job.get("started_at"))

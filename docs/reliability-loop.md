@@ -170,6 +170,11 @@ Steps 1–4 can run automatically with the configurations above. Merge and runti
 activation remain controlled rollout steps; the loop never edits or replaces a
 running factory. A reviewed branch continues to reserve the repair slot until
 its delivery has been reconciled. This is deliberate backpressure, not an
-unlimited background stream of speculative self-modifications. Tracker sync
+unlimited background stream of speculative self-modifications. After a reviewed
+repair is replaced by a merged fix, release its slot with
+`factory --config CONFIG retire-repair JOB_ID --superseded-by SHA`. The SHA must
+be on the configured repair base. To release a failed or blocked attempt while
+keeping the underlying incident open, use `--leave-incident-open`. Both preserve
+the job and prevent automatic resubmission of the same incident. Tracker sync
 failures are persisted in `reliability/sync-status.json`; local evidence remains
 available for retry.

@@ -240,6 +240,38 @@ def sync(config, bd):
             "unresolved_canonical_issues": unresolved, "unavailable_sources": report_value["unavailable_sources"]}
 
 
+def retire_repair(config, job_id, *, superseded_by=None):
+    """Release a stopped repair slot while preserving the original attempt."""
+    if config.get("role") != "factory-repair" or config.get("integration_policy") != "disabled":
+        raise ValueError("factory_repair_service_required")
+    from .config import command
+    from .store import Store
+    from .worker import group_exists, process_matches
+    store = Store(config["state_dir"])
+    with (store.state_dir / "reliability-dispatch.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        job = store.get(job_id)
+        if not job or job["stage"] not in {"ready", "blocked", "failed", "retired"}:
+            raise ValueError("repair_job_not_stopped")
+        if job["stage"] == "retired":
+            if job["outcome"].get("repair_retirement", {}).get("superseded_by") != superseded_by:
+                raise ValueError("repair_retirement_already_recorded")
+            return job
+        if job["pid"] and (process_matches(job["pid"], job["process_identity"]) or group_exists(job["pid"])):
+            raise ValueError("repair_worker_still_running")
+        if superseded_by is None:
+            if job["stage"] == "ready":
+                raise ValueError("ready_repair_requires_superseding_revision")
+        elif (not re.fullmatch(r"[a-f0-9]{40}", superseded_by)
+                or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],
+                           cwd=config["repo"]).returncode):
+            raise ValueError("superseding_revision_not_on_repair_base")
+        outcome = {**job["outcome"], "repair_retirement": {
+            "prior_stage": job["stage"], "superseded_by": superseded_by,
+        }}
+        return store.update(job_id, expected_updated_at=job["updated_at"], stage="retired", outcome=outcome)
+
+
 def dispatch(config):
     """Send bounded repair work to a separate, explicitly configured factory.
 
@@ -278,7 +310,7 @@ def dispatch(config):
     with (store.state_dir / "reliability-dispatch.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Ready branches still reserve their scope until a human resolves them.
-        if any(j["stage"] != "integrated" for j in store.jobs()):
+        if any(j["stage"] not in {"integrated", "retired"} for j in store.jobs()):
             return {"status": "repair_capacity_reserved"}
         for item in sorted(report(config)["incidents"], key=lambda x: x["last_seen"]):
             if item["recovered_at"] is not None:

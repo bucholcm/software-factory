@@ -38,7 +38,8 @@ def public_jobs(jobs):
         if diagnostic:
             value["diagnostic"] = diagnostic
         value["decision_id"] = job.get("payload", {}).get("decision_id", "")
-        value["next_action"] = ("answer_product_decision" if value["decision_id"] and value["stage"] == "blocked"
+        value["next_action"] = ("await_task" if value["stage"] == "retired"
+                                else "answer_product_decision" if value["decision_id"] and value["stage"] == "blocked"
                                 else "enable_code_integration_or_keep_branch" if value["blocker"] == "integration_policy_gate"
                                 else "provide_screenshot_evidence_then_resume" if value["blocker"] == "screenshot_evidence_missing"
                                 else "repair_project_environment_then_resume" if value["blocker"].startswith("environment_")
@@ -301,6 +302,11 @@ def main():
     resume = sub.add_parser("resume")
     resume.add_argument("job_id")
     resume.add_argument("--retest", action="store_true", help="Recheck the unchanged failed revision after environment repair; still requires independent review")
+    retire = sub.add_parser("retire-repair")
+    retire.add_argument("job_id")
+    resolution = retire.add_mutually_exclusive_group(required=True)
+    resolution.add_argument("--superseded-by", metavar="SHA")
+    resolution.add_argument("--leave-incident-open", action="store_true")
     sub.add_parser("maintenance")
     feedback = sub.add_parser("reliability")
     feedback.add_argument("--sync", action="store_true")
@@ -400,6 +406,10 @@ def main():
         print(json.dumps(public_jobs([job])[0], sort_keys=True))
     elif args.action == "resume":
         print(json.dumps(public_jobs([Store(config["state_dir"]).resume(args.job_id, retest=args.retest)])[0]))
+    elif args.action == "retire-repair":
+        from .reliability import retire_repair
+        job = retire_repair(config, args.job_id, superseded_by=args.superseded_by)
+        print(json.dumps({"job_id": job["id"], "stage": job["stage"], **job["outcome"]["repair_retirement"]}))
     elif args.action == "prepare-environment":
         from .environment import prepare
         from .adapters import runtime_environment

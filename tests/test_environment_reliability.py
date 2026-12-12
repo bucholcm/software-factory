@@ -10,7 +10,7 @@ from unittest.mock import patch
 from factory.adapters import _agent, _gates, runtime_environment
 from factory.config import git
 from factory.environment import ExecutionFailure, prepare
-from factory.reliability import observe, report, sync, dispatch
+from factory.reliability import retire_repair, observe, report, sync, dispatch
 from factory.store import Store
 from factory.supervisor import Supervisor
 from factory.worker import sanitize_result
@@ -489,6 +489,33 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(['factory', 'tests'], job['payload']['allowed_paths'])
         self.assertNotIn('synthetic-private', job['payload']['requirements'])
         self.assertEqual('disabled', json.loads(path.read_text())['integration_policy'])
+
+        repair_store = Store(target['state_dir'])
+        repair_store.update(job['id'], stage='ready')
+        with self.assertRaisesRegex(ValueError, 'ready_repair_requires_superseding_revision'):
+            retire_repair(target, job['id'])
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(target, job['id'], superseded_by='a' * 40)
+        revision = git(factory, 'rev-parse', 'main')
+        retired = retire_repair(target, job['id'], superseded_by=revision)
+        self.assertEqual('retired', retired['stage'])
+        self.assertEqual({'prior_stage': 'ready', 'superseded_by': revision}, retired['outcome']['repair_retirement'])
+        self.assertEqual(retired, retire_repair(target, job['id'], superseded_by=revision))
+        with self.assertRaisesRegex(ValueError, 'job_not_resumable'):
+            repair_store.resume(job['id'])
+
+        with patch('factory.cli.status', return_value={'status': 'running', 'ready': True}):
+            self.assertEqual('no_new_repair_work', dispatch(config)['status'])
+            self.job['attempt_dir'] = 'attempt-2'
+            observe(self.store, self.job, {**self.failure, 'blocker': 'agent_process_failed'})
+            dispatched = dispatch(config)
+        self.assertEqual('repair_dispatched', dispatched['status'])
+        self.assertNotEqual(job['id'], dispatched['job_id'])
+        failed = repair_store.update(dispatched['job_id'], stage='failed', outcome=self.failure)
+        retired = retire_repair(target, failed['id'])
+        self.assertEqual('failed', retired['outcome']['repair_retirement']['prior_stage'])
+        self.assertEqual(self.failure['diagnostic'], retired['outcome']['diagnostic'])
+
         target['repo'] = str(app)
         path.write_text(json.dumps(target))
         with self.assertRaisesRegex(ValueError, 'repair_requires_separate_factory_repository'):
