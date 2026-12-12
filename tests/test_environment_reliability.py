@@ -251,7 +251,9 @@ class FeedbackTests(unittest.TestCase):
         for entry in old_index.values():
             entry.pop('tracker_repo')
         index_path.write_text(json.dumps(old_index))
+        issues[0]['status'] = 'closed'
         self.assertEqual(1, sync(self.config, bd)['updated'])
+        self.assertNotIn(('update', ('repair-1', '--status=open')), calls)
         for attempt in ('attempt-2', 'attempt-3'):
             self.job['attempt_dir'] = attempt
             observe(self.store, self.job, self.failure)
@@ -296,7 +298,7 @@ class FeedbackTests(unittest.TestCase):
         key = report(self.config)['incidents'][0]['signature']
         path = self.root / 'state/reliability/beads-index.json'
         path.parent.mkdir()
-        path.write_text(json.dumps({key: {'task_id': 'duplicate'}}))
+        path.write_text(json.dumps({key: {'task_id': 'stale'}}))
         canonical = {'id': 'canonical', 'status': 'closed', 'metadata': {'factory_reliability_key': key}}
         duplicate = {**canonical, 'id': 'duplicate'}
         calls = []
@@ -304,12 +306,11 @@ class FeedbackTests(unittest.TestCase):
         def bd(config, action, *args, **kwargs):
             calls.append((action, args))
             if action == 'show':
-                return [{**duplicate, 'dependencies': [
-                    {'id': 'canonical', 'dependency_type': 'duplicates'}
-                ]}]
+                return [{'id': 'stale', 'status': 'open'}]
             if action == 'search':
                 return []
             if action == 'list':
+                self.assertFalse(any(arg.startswith('--label') for arg in args))
                 return [{**duplicate, 'dependencies': [
                     {'depends_on_id': 'canonical', 'type': 'duplicates'}
                 ]}, canonical]
@@ -319,6 +320,34 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(1, sync(self.config, bd)['updated'])
         self.assertNotIn('search', [action for action, _ in calls])
         self.assertEqual('canonical', json.loads(path.read_text())[key]['task_id'])
+
+    def test_missing_canonical_issue_does_not_block_unrelated_incidents(self):
+        observe(self.store, self.job, self.failure)
+        self.job['attempt_dir'] = 'attempt-2'
+        observe(self.store, self.job, {**self.failure, 'blocker': 'agent_process_failed'})
+        missing, present = sorted(i['signature'] for i in report(self.config)['incidents'])
+        duplicate = {'id': 'duplicate', 'status': 'closed', 'metadata': {'factory_reliability_key': missing}}
+        canonical = {'id': 'present', 'status': 'open', 'metadata': {'factory_reliability_key': present}}
+        path = self.root / 'state/reliability/beads-index.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({missing: {'task_id': 'duplicate'}}))
+
+        def bd(config, action, *args, **kwargs):
+            if action == 'show':
+                return [{**duplicate, 'dependencies': [
+                    {'id': 'some-other-issue', 'dependency_type': 'duplicates'}
+                ]}]
+            if action == 'list':
+                return [{**duplicate, 'dependencies': [
+                    {'depends_on_id': 'some-other-issue', 'type': 'duplicates'}
+                ]}, canonical]
+            self.assertEqual('update', action)
+            self.assertEqual('present', args[0])
+
+        outcome = sync(self.config, bd)
+        self.assertEqual('partially_synced', outcome['status'])
+        self.assertEqual(1, outcome['unresolved_canonical_issues'])
+        self.assertEqual(1, outcome['updated'])
 
     def test_one_job_recovery_cannot_mask_another_unresolved_job(self):
         observe(self.store, self.job, self.failure)

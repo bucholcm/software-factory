@@ -94,10 +94,14 @@ TRACKER_SCAN_LIMIT = 1001
 
 def _tracker_issue_key(issue):
     if (not isinstance(issue, dict) or not isinstance(issue.get("id"), str)
-            or not issue["id"] or not isinstance(issue.get("status"), str)
-            or not isinstance(issue.get("metadata"), dict)):
+            or not issue["id"] or not isinstance(issue.get("status"), str)):
         raise ValueError("invalid_reliability_tracker_issue")
-    return issue["metadata"].get(INCIDENT_KEY)
+    metadata = issue.get("metadata")
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("invalid_reliability_tracker_issue")
+    return metadata.get(INCIDENT_KEY)
 
 
 def _duplicate_issue(issue):
@@ -106,8 +110,8 @@ def _duplicate_issue(issue):
 
 
 def _tracker_incidents(config, bd):
-    rows = bd(config, "list", "--all", "--label=" + INCIDENT_LABEL,
-              "--has-metadata-key=" + INCIDENT_KEY, f"--limit={TRACKER_SCAN_LIMIT}", json_result=True)
+    rows = bd(config, "list", "--all", "--has-metadata-key=" + INCIDENT_KEY,
+              f"--limit={TRACKER_SCAN_LIMIT}", json_result=True)
     if not isinstance(rows, list) or len(rows) >= TRACKER_SCAN_LIMIT:
         raise RuntimeError("reliability_tracker_scan_incomplete")
     by_key = {}
@@ -167,7 +171,7 @@ def sync(config, bd):
         if not isinstance(index, dict):
             index = {}
         target_config = {**config, "repo": tracker_repo}
-        exported = 0
+        exported, unresolved = 0, 0
         groups = {}
         tracker_incidents = None
         for item in report_value["incidents"]:
@@ -183,8 +187,9 @@ def sync(config, bd):
             if not isinstance(previous, dict):
                 previous = {}
             task_id = previous.get("task_id")
+            unchanged = previous.get("fingerprint") == fingerprint
             if (isinstance(task_id, str) and task_id and previous.get("tracker_repo") == tracker_repo
-                    and previous.get("fingerprint") == fingerprint):
+                    and unchanged):
                 continue
             issue = _indexed_tracker_issue(target_config, bd, key, task_id)
             if issue is None:
@@ -192,10 +197,11 @@ def sync(config, bd):
                     tracker_incidents = _tracker_incidents(target_config, bd)
                 issue = tracker_incidents.get(key)
                 if issue is None and key in tracker_incidents:
-                    raise RuntimeError("reliability_tracker_canonical_missing")
+                    unresolved += 1
+                    continue
             if issue is not None:
                 task_id = issue["id"]
-                if issue.get("status") == "closed" and not summary["currently_recovered"]:
+                if issue["status"] == "closed" and not unchanged and not summary["currently_recovered"]:
                     bd(target_config, "update", task_id, "--status=open")
             else:
                 issue = bd(target_config, "create", "--type=bug", "--priority=1",
@@ -211,7 +217,8 @@ def sync(config, bd):
             index[key] = {"task_id": task_id, "fingerprint": fingerprint, "tracker_repo": tracker_repo}
             write_json(index_path, index)
             exported += 1
-    return {"status": "synced", "updated": exported, "unavailable_sources": report_value["unavailable_sources"]}
+    return {"status": "partially_synced" if unresolved else "synced", "updated": exported,
+            "unresolved_canonical_issues": unresolved, "unavailable_sources": report_value["unavailable_sources"]}
 
 
 def dispatch(config):
