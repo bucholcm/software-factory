@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2026-12-12
 
 - Stage the committed OpenCode Seatbelt profile (`factory/sandbox/opencode-macos.sb`)
   into runtime artifacts and verify its integrity, so staged OpenCode
   implementation jobs start instead of failing with
   `opencode_sandbox_profile_missing`.
+- Add opt-in GitHub delivery for BuchOS jobs. Factory opens pull requests for
+  reviewed revisions with verified evidence and checks branch protection, CI,
+  and review threads before merging.
+- Recognize jobs delivered outside Factory and record the matching GitHub
+  pull request and merge commit.
+- Reject OpenCode review responses that request changes without findings.
 
 ## 0.1.4 — 2026-12-07
 
