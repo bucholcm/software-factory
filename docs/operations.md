@@ -44,6 +44,13 @@ one view. Active work is shown first, followed by waiting or blocked jobs; the
 panel hides completed and delivery-ready jobs by default and shows up to four
 other jobs; `a` shows the full history. JSON status includes the full history.
 
+When a task is delivered through a separately merged GitHub PR, close its Bead
+after verifying the merge and record the PR URL and full delivered commit SHA
+as `pr` and `delivery_commit` metadata. The delivered commit must name the Bead
+and be reachable from the configured local base. Terminal attempts owned by that
+project then appear only in history and release their file reservations. The
+original job stage, blocker and revision remain available for inspection.
+
 To open it beside the current pane in Herdr:
 
 ```sh

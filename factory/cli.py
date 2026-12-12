@@ -16,6 +16,7 @@ import uuid
 
 from .adapters import builder, verifier
 from .config import command, git, load, write_json
+from .external_delivery import verified_deliveries
 from .integration import integrate_ready
 from .recovery import code_checkpoint, restore_code_into
 from .store import Store
@@ -66,6 +67,12 @@ def status(config):
         group_live = bool(not live and job.get("pid") and job.get("attempt_dir") and job.get("process_identity")
                           and process_identity(job["pid"]) is None and group_exists(job["pid"]))
         public["progress"] = project(job, value, timeline.get(job["id"], {}), now=now, worker_alive=live, group_alive=group_live)
+    confirmed = verified_deliveries(config, jobs)
+    for public in value["jobs"]:
+        if public["id"] in confirmed and not (public["progress"]["worker_alive"] or public["progress"]["owned_group_alive"]):
+            public["external_delivery"] = confirmed[public["id"]]
+            public["progress"]["activity"] = "completed"
+            public["next_action"] = "await_task"
     value["activity"] = summary(value["jobs"])
     from .usage_report import project_report
     usage = project_report(config['state_dir'])

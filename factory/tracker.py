@@ -8,6 +8,7 @@ import re
 
 from .config import command, git, write_json
 from .adapters import documentation_path
+from .external_delivery import verified_deliveries
 from .scope import scopes_valid, overlaps
 
 
@@ -159,7 +160,7 @@ def _reconcile(config, store, enqueue_function, task_id):
                 "--set-metadata", "review_result=" + job["review_result"],
                 "--set-metadata", "reviewer=independent-codex-cli-session",
                 "--set-metadata", "factory_blocker=" + job["blocker"]]
-        if job["stage"] == "ready":
+        if job["stage"] == "ready" and issue["status"] != "closed":
             args += ["--status=in_review"]
         bd(config, *args)
         if job["stage"] == "integrated":
@@ -191,6 +192,8 @@ def _reconcile(config, store, enqueue_function, task_id):
     if not candidates:
         return {"status": "ticket_not_ready_or_approved" if task_id else "no_approved_pilot_tasks"}
     pending = [job for job in store.jobs() if job["stage"] != "integrated"]
+    delivered = verified_deliveries(config, pending)
+    pending = [job for job in pending if job["id"] not in delivered]
     assessed = []
     for candidate in candidates:
         paths = candidate.get("metadata", {}).get("factory_paths", [])
