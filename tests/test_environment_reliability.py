@@ -383,6 +383,8 @@ class FeedbackTests(unittest.TestCase):
         key = report(self.config)['incidents'][0]['signature']
         original = {'id': 'original', 'status': 'open', 'metadata': {'factory_reliability_key': key}}
         canonical = {'id': 'canonical', 'status': 'closed', 'metadata': {'factory_reliability_key': key}}
+        intermediary = {'id': 'intermediary', 'status': 'closed', 'metadata': {'factory_reliability_key': key},
+                        'dependencies': [{'type': 'duplicates', 'depends_on_id': 'canonical'}]}
         issues = [original]
         actions = []
 
@@ -398,8 +400,8 @@ class FeedbackTests(unittest.TestCase):
                 matched['metadata']['factory_reliability'] = args[2].split('=', 1)[1]
 
         sync(self.config, bd)
-        original.update(status='closed', dependencies=[{'type': 'duplicates', 'depends_on_id': 'canonical'}])
-        issues.append(canonical)
+        original.update(status='closed', dependencies=[{'type': 'duplicates', 'depends_on_id': 'intermediary'}])
+        issues.extend([intermediary, canonical])
         path = self.root / 'state/reliability/beads-index.json'
         old_index = path.read_text()
         sync(self.config, bd)
