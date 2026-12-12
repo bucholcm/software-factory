@@ -244,6 +244,10 @@ class FeedbackTests(unittest.TestCase):
                 issue = {'id': 'repair-1', 'status': 'open', 'metadata': metadata}
                 issues.append(issue)
                 return issue
+            if action == 'update' and args[1].startswith('--set-metadata'):
+                issues[0]['metadata']['factory_reliability'] = args[2].split('=', 1)[1]
+            if action == 'update' and args[1] == '--status=open':
+                issues[0]['status'] = 'open'
         self.assertEqual(1, sync(self.config, bd)['updated'])
         self.assertEqual(0, sync(self.config, bd)['updated'])
         index_path = self.root / 'state/reliability/beads-index.json'
@@ -263,7 +267,7 @@ class FeedbackTests(unittest.TestCase):
                 issues[0]['status'] = 'closed'
             self.assertEqual(1, sync(self.config, bd)['updated'])
         self.assertEqual(2, sum(action == 'show' for action, _ in calls))
-        self.assertEqual(2, sum(action == 'list' for action, _ in calls))
+        self.assertEqual(5, sum(action == 'list' for action, _ in calls))
         self.assertNotIn('search', [action for action, _ in calls])
         self.assertIn(('update', ('repair-1', '--status=open')), calls)
         self.assertEqual(1, sum(action == 'create' for action, _ in calls))
@@ -348,6 +352,31 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual('partially_synced', outcome['status'])
         self.assertEqual(1, outcome['unresolved_canonical_issues'])
         self.assertEqual(1, outcome['updated'])
+
+    def test_tracker_summary_prevents_reopening_after_index_loss(self):
+        observe(self.store, self.job, self.failure)
+        key = report(self.config)['incidents'][0]['signature']
+        existing = {'id': 'existing', 'status': 'open', 'metadata': {'factory_reliability_key': key}}
+        actions = []
+
+        def bd(config, action, *args, **kwargs):
+            if action in ('list', 'show'):
+                return [existing]
+            self.assertEqual('update', action)
+            actions.append(args[1])
+            if args[1].startswith('--set-metadata'):
+                existing['metadata']['factory_reliability'] = args[2].split('=', 1)[1]
+
+        sync(self.config, bd)
+        existing['status'] = 'closed'
+        (self.root / 'state/reliability/beads-index.json').unlink()
+        sync(self.config, bd)
+        self.assertNotIn('--status=open', actions)
+
+        self.job['attempt_dir'] = 'new-occurrence'
+        observe(self.store, self.job, self.failure)
+        sync(self.config, bd)
+        self.assertIn('--status=open', actions)
 
     def test_one_job_recovery_cannot_mask_another_unresolved_job(self):
         observe(self.store, self.job, self.failure)

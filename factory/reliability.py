@@ -132,6 +132,16 @@ def _tracker_incidents(config, bd):
     }
 
 
+def _saved_summary(issue):
+    summary = issue["metadata"].get("factory_reliability")
+    if isinstance(summary, str):
+        try:
+            summary = json.loads(summary)
+        except ValueError:
+            return None
+    return summary if isinstance(summary, dict) else None
+
+
 def _indexed_tracker_issue(config, bd, key, task_id):
     if not isinstance(task_id, str) or not task_id:
         return None
@@ -173,9 +183,9 @@ def sync(config, bd):
         target_config = {**config, "repo": tracker_repo}
         exported, unresolved = 0, 0
         groups = {}
-        tracker_incidents = None
         for item in report_value["incidents"]:
             groups.setdefault(item["signature"], []).append(item)
+        tracker_incidents = _tracker_incidents(target_config, bd) if groups else {}
         for key, items in sorted(groups.items()):
             summary = {"stage": items[0]["stage"], "blocker": items[0]["blocker"],
                        "diagnostic": items[0]["diagnostic"],
@@ -186,21 +196,26 @@ def sync(config, bd):
             previous = index.get(key)
             if not isinstance(previous, dict):
                 previous = {}
-            task_id = previous.get("task_id")
-            unchanged = previous.get("fingerprint") == fingerprint
-            if (isinstance(task_id, str) and task_id and previous.get("tracker_repo") == tracker_repo
-                    and unchanged):
+            issue = tracker_incidents.get(key)
+            if issue is None and key in tracker_incidents:
+                unresolved += 1
                 continue
-            issue = _indexed_tracker_issue(target_config, bd, key, task_id)
-            if issue is None:
-                if tracker_incidents is None:
-                    tracker_incidents = _tracker_incidents(target_config, bd)
-                issue = tracker_incidents.get(key)
-                if issue is None and key in tracker_incidents:
-                    unresolved += 1
-                    continue
+            task_id = previous.get("task_id")
+            cached_here = previous.get("tracker_repo") in (None, tracker_repo)
+            if (issue is not None and task_id == issue["id"]
+                    and previous.get("tracker_repo") == tracker_repo
+                    and previous.get("fingerprint") == fingerprint
+                    and _saved_summary(issue) == summary):
+                continue
             if issue is not None:
+                if cached_here:
+                    issue = _indexed_tracker_issue(target_config, bd, key, task_id) or issue
                 task_id = issue["id"]
+                saved = _saved_summary(issue)
+                unchanged = saved == summary if saved is not None else (
+                    cached_here and task_id == previous.get("task_id")
+                    and previous.get("fingerprint") == fingerprint
+                )
                 if issue["status"] == "closed" and not unchanged and not summary["currently_recovered"]:
                     bd(target_config, "update", task_id, "--status=open")
             else:
