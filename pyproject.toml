@@ -1,6 +1,6 @@
 [project]
 name = "local-software-factory"
-version = "0.1.4"
+version = "0.1.5"
 description = "A durable local development supervisor with replaceable agent runtimes."
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

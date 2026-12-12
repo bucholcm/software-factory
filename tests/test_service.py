@@ -101,6 +101,45 @@ class ServiceTests(unittest.TestCase):
         ran = subprocess.run([sys.executable, "-m", "factory"], cwd=artifact, env=env, capture_output=True, text=True, check=True)
         self.assertEqual(ran.stdout.strip(), "committed-runtime")
 
+    def test_staging_includes_committed_seatbelt_profile(self):
+        profile_dir = self.source / "factory" / "sandbox"
+        profile_dir.mkdir()
+        profile = profile_dir / "opencode-macos.sb"
+        content = "(allow default)\n"
+        profile.write_text(content)
+        subprocess.run(["git", "-C", str(self.source), "add", "factory/sandbox"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.source), "commit", "-m", "profile"], check=True, capture_output=True)
+        revision = git(self.source, "rev-parse", "HEAD")
+        artifact = stage_runtime(self.source, self.state, revision)
+        staged = artifact / "factory/sandbox/opencode-macos.sb"
+        self.assertTrue(staged.is_file())
+        self.assertEqual(staged.read_text(), content)
+        files = sorted(path.relative_to(artifact).as_posix() for path in artifact.rglob("*") if path.is_file())
+        self.assertEqual(files, ["factory/__init__.py", "factory/__main__.py",
+                                 "factory/sandbox/opencode-macos.sb", "manifest.json"])
+        for path in artifact.rglob("*"):
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        manifest = json.loads((artifact / "manifest.json").read_text())
+        self.assertEqual(manifest["files"]["factory/sandbox/opencode-macos.sb"],
+                         hashlib.sha256(content.encode()).hexdigest())
+        self.assertEqual(stage_runtime(self.source, self.state, revision), artifact)
+        tampered = "(deny default)\n"
+        staged.write_text(tampered)
+        with self.assertRaisesRegex(ValueError, "runtime_artifact_changed"):
+            stage_runtime(self.source, self.state, revision)
+        profile.write_text(tampered)
+        subprocess.run(["git", "-C", str(self.source), "add", "factory/sandbox"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.source), "commit", "-m", "changed profile"], check=True, capture_output=True)
+        changed_revision = git(self.source, "rev-parse", "HEAD")
+        changed_artifact = stage_runtime(self.source, self.state, changed_revision)
+        self.assertNotEqual(changed_artifact, artifact)
+        self.assertEqual((changed_artifact / "factory/sandbox/opencode-macos.sb").read_text(), tampered)
+
+    def test_staging_without_profile_stays_python_only(self):
+        artifact = stage_runtime(self.source, self.state, self.revision)
+        files = sorted(path.relative_to(artifact).as_posix() for path in artifact.rglob("*") if path.is_file())
+        self.assertEqual(files, ["factory/__init__.py", "factory/__main__.py", "manifest.json"])
+
     def test_staging_replay_validates_against_source_not_self_asserted_manifest(self):
         artifact = stage_runtime(self.source, self.state, self.revision)
         self.assertEqual(stage_runtime(self.source, self.state, self.revision), artifact)
