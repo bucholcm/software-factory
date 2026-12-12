@@ -250,8 +250,10 @@ def retire_repair(config, job_id, *, superseded_by=None):
     from .store import Store
     from .worker import group_exists, process_matches
     store = Store(config["state_dir"])
-    with (store.state_dir / "reliability-dispatch.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with ((store.state_dir / "reliability-dispatch.lock").open("a+") as dispatch_lock,
+          (store.state_dir / "github-delivery.lock").open("a+") as delivery_lock):
+        fcntl.flock(dispatch_lock, fcntl.LOCK_EX)
+        fcntl.flock(delivery_lock, fcntl.LOCK_EX)
         job = store.get(job_id)
         if not job or job["stage"] not in {"ready", "blocked", "failed", "retired"}:
             raise ValueError("repair_job_not_stopped")
