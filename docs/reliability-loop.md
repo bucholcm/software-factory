@@ -172,8 +172,9 @@ running factory. A reviewed branch continues to reserve the repair slot until
 its delivery has been reconciled. This is deliberate backpressure, not an
 unlimited background stream of speculative self-modifications. After a reviewed
 repair is replaced by a merged fix, release its slot with
-`software-factory --config CONFIG retire-repair JOB_ID --superseded-by SHA`. The SHA must
-be on the configured repair base. To release a failed or blocked attempt while
+`software-factory --config REPAIR_CONFIG retire-repair JOB_ID --from-project-config PROJECT_CONFIG --superseded-by SHA`.
+The project config must identify the repair repository and this repair config.
+The SHA must be on the configured repair base. To release a failed or blocked attempt while
 keeping the underlying incident open, use `--leave-incident-open`. Both preserve
 the job and prevent automatic resubmission of the same incident. Tracker sync
 failures are persisted in `reliability/sync-status.json`; local evidence remains

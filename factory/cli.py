@@ -304,6 +304,7 @@ def main():
     resume.add_argument("--retest", action="store_true", help="Recheck the unchanged failed revision after environment repair; still requires independent review")
     retire = sub.add_parser("retire-repair")
     retire.add_argument("job_id")
+    retire.add_argument("--from-project-config", type=Path, required=True)
     resolution = retire.add_mutually_exclusive_group(required=True)
     resolution.add_argument("--superseded-by", metavar="SHA")
     resolution.add_argument("--leave-incident-open", action="store_true")
@@ -408,7 +409,7 @@ def main():
         print(json.dumps(public_jobs([Store(config["state_dir"]).resume(args.job_id, retest=args.retest)])[0]))
     elif args.action == "retire-repair":
         from .reliability import retire_repair
-        job = retire_repair(config, args.job_id, superseded_by=args.superseded_by)
+        job = retire_repair(args.config, args.from_project_config, args.job_id, superseded_by=args.superseded_by)
         print(json.dumps({"job_id": job["id"], "stage": job["stage"], **job["outcome"]["repair_retirement"]}))
     elif args.action == "prepare-environment":
         from .environment import prepare

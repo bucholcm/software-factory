@@ -479,7 +479,10 @@ class FeedbackTests(unittest.TestCase):
         path = self.root / 'repair-config.json'
         path.write_text(json.dumps(target))
         config = {**self.config, 'repo': str(app), 'reliability_repair_config': str(path),
-                  'reliability_factory_repo': str(factory)}
+                  'reliability_factory_repo': str(factory), 'runtime': 'codex',
+                  'integration_policy': 'disabled'}
+        source_path = self.root / 'source-config.json'
+        source_path.write_text(json.dumps(config))
         observe(self.store, self.job, self.failure)
         with patch('factory.cli.status', return_value={'status': 'running', 'ready': True}):
             value = dispatch(config)
@@ -493,29 +496,34 @@ class FeedbackTests(unittest.TestCase):
         repair_store = Store(target['state_dir'])
         repair_store.update(job['id'], stage='ready')
         with self.assertRaisesRegex(ValueError, 'ready_repair_requires_superseding_revision'):
-            retire_repair(target, job['id'])
+            retire_repair(path, source_path, job['id'])
         with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
-            retire_repair(target, job['id'], superseded_by='a' * 40)
+            retire_repair(path, source_path, job['id'], superseded_by='a' * 40)
         revision = git(factory, 'rev-parse', 'main')
         with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
-            retire_repair(target, job['id'], superseded_by=revision)
+            retire_repair(path, source_path, job['id'], superseded_by=revision)
         git(factory, 'tag', '-a', 'base-alias', '-m', 'Annotated original base', revision)
         annotated_base = git(factory, 'rev-parse', 'base-alias')
         with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
-            retire_repair(target, job['id'], superseded_by=annotated_base)
-        with self.assertRaisesRegex(ValueError, 'factory_repair_service_required'):
-            retire_repair({**target, 'github_delivery': {'enabled': True}}, job['id'], superseded_by=revision)
-        wrong_store = Store(self.root / 'application-state')
-        unrelated = wrong_store.enqueue('application-job', app, 'factory/application-job')
-        wrong_store.update(unrelated['id'], stage='failed')
-        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
-            retire_repair({**target, 'state_dir': str(wrong_store.state_dir)}, unrelated['id'])
+            retire_repair(path, source_path, job['id'], superseded_by=annotated_base)
+        bad_config = self.root / 'copied-repair-config.json'
+        bad_config.write_text(json.dumps({**target, 'repo': str(app), 'state_dir': config['state_dir']}))
+        from factory.cli import enqueue
+        unrelated = enqueue({**config, 'task_policy': 'source', 'base_branch': 'main'},
+                            'application-job', 'Synthetic application change')
+        self.store.update(unrelated['id'], stage='failed')
+        with self.assertRaisesRegex(ValueError, 'repair_project_binding_missing'):
+            retire_repair(bad_config, source_path, unrelated['id'])
+        path.write_text(bad_config.read_text())
+        with self.assertRaisesRegex(ValueError, 'repair_project_binding_missing'):
+            retire_repair(path, source_path, unrelated['id'])
+        path.write_text(json.dumps(target))
         git(factory, 'commit', '--allow-empty', '-m', 'Synthetic replacement on the repair base')
         revision = git(factory, 'rev-parse', 'main')
-        retired = retire_repair(target, job['id'], superseded_by=revision)
+        retired = retire_repair(path, source_path, job['id'], superseded_by=revision)
         self.assertEqual('retired', retired['stage'])
         self.assertEqual({'prior_stage': 'ready', 'superseded_by': revision}, retired['outcome']['repair_retirement'])
-        self.assertEqual(retired, retire_repair(target, job['id'], superseded_by=revision))
+        self.assertEqual(retired, retire_repair(path, source_path, job['id'], superseded_by=revision))
         with self.assertRaisesRegex(ValueError, 'job_not_resumable'):
             repair_store.resume(job['id'])
 
@@ -527,7 +535,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual('repair_dispatched', dispatched['status'])
         self.assertNotEqual(job['id'], dispatched['job_id'])
         failed = repair_store.update(dispatched['job_id'], stage='failed', outcome=self.failure)
-        retired = retire_repair(target, failed['id'])
+        retired = retire_repair(path, source_path, failed['id'])
         self.assertEqual('failed', retired['outcome']['repair_retirement']['prior_stage'])
         self.assertEqual(self.failure['diagnostic'], retired['outcome']['diagnostic'])
 

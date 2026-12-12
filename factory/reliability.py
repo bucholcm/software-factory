@@ -240,15 +240,25 @@ def sync(config, bd):
             "unresolved_canonical_issues": unresolved, "unavailable_sources": report_value["unavailable_sources"]}
 
 
-def retire_repair(config, job_id, *, superseded_by=None):
-    """Release a stopped repair slot while preserving the original attempt."""
+def retire_repair(config_path, source_config_path, job_id, *, superseded_by=None):
+    """Release a stopped repair slot referenced by an application config."""
+    from .config import command, git, load
+    from .store import Store
+    from .worker import group_exists, process_matches
+
+    config, source = load(config_path), load(source_config_path)
+    target_config = source.get("reliability_repair_config")
+    repair_repo = source.get("reliability_factory_repo")
+    if (not target_config or Path(target_config).resolve() != Path(config_path).resolve()
+            or not repair_repo or source["state_dir"] == config["state_dir"]):
+        raise ValueError("repair_project_binding_missing")
+    common = lambda repo: git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common(repair_repo) != common(config["repo"]) or common(source["repo"]) == common(config["repo"]):
+        raise ValueError("repair_project_binding_missing")
     if (config.get("role") != "factory-repair" or config.get("task_policy") != "source"
             or config.get("integration_policy") != "disabled" or config.get("tracker_enabled")
             or config.get("github_delivery")):
         raise ValueError("factory_repair_service_required")
-    from .config import command, git
-    from .store import Store
-    from .worker import group_exists, process_matches
     store = Store(config["state_dir"])
     with ((store.state_dir / "reliability-dispatch.lock").open("a+") as dispatch_lock,
           (store.state_dir / "github-delivery.lock").open("a+") as delivery_lock):
@@ -259,8 +269,7 @@ def retire_repair(config, job_id, *, superseded_by=None):
             raise ValueError("repair_job_not_stopped")
         worktree = Path(job["worktree"]).resolve()
         if (worktree.parent != store.state_dir / "worktrees" or not job["branch"].startswith("factory/")
-                or git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
-                != git(config["repo"], "rev-parse", "--path-format=absolute", "--git-common-dir")):
+                or common(worktree) != common(config["repo"])):
             raise ValueError("repair_job_origin_mismatch")
         if job["stage"] == "retired":
             if job["outcome"].get("repair_retirement", {}).get("superseded_by") != superseded_by:
