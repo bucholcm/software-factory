@@ -104,9 +104,11 @@ def _tracker_issue_key(issue):
     return metadata.get(INCIDENT_KEY)
 
 
-def _duplicate_issue(issue):
-    return any(dependency.get("type", dependency.get("dependency_type")) == "duplicates"
-               for dependency in issue.get("dependencies") or [])
+def _duplicate_target(issue):
+    for dependency in issue.get("dependencies") or []:
+        if dependency.get("type", dependency.get("dependency_type")) == "duplicates":
+            return dependency.get("depends_on_id") or dependency.get("id")
+    return None
 
 
 def _tracker_incidents(config, bd):
@@ -114,7 +116,7 @@ def _tracker_incidents(config, bd):
               f"--limit={TRACKER_SCAN_LIMIT}", json_result=True)
     if not isinstance(rows, list) or len(rows) >= TRACKER_SCAN_LIMIT:
         raise RuntimeError("reliability_tracker_scan_incomplete")
-    by_key = {}
+    by_key, duplicates = {}, {}
     seen_ids = set()
     for issue in rows:
         key = _tracker_issue_key(issue)
@@ -122,14 +124,18 @@ def _tracker_incidents(config, bd):
             raise ValueError("invalid_reliability_tracker_issue")
         seen_ids.add(issue["id"])
         candidates = by_key.setdefault(key, [])
-        if not _duplicate_issue(issue):
+        canonical_id = _duplicate_target(issue)
+        if canonical_id:
+            duplicates.setdefault((key, canonical_id), []).append(issue)
+        else:
             candidates.append(issue)
-    return {
+    canonical = {
         key: min(issues, key=lambda issue: (
             issue["status"] == "closed", issue.get("created_at") or "", issue["id"]
         )) if issues else None
         for key, issues in by_key.items()
     }
+    return canonical, duplicates
 
 
 def _saved_summary(issue):
@@ -155,7 +161,7 @@ def _indexed_tracker_issue(config, bd, key, task_id):
         raise ValueError("invalid_reliability_tracker_issue")
     if rows:
         issue = rows[0]
-        if _tracker_issue_key(issue) == key and issue["id"] == task_id and not _duplicate_issue(issue):
+        if _tracker_issue_key(issue) == key and issue["id"] == task_id and not _duplicate_target(issue):
             return issue
     return None
 
@@ -185,7 +191,7 @@ def sync(config, bd):
         groups = {}
         for item in report_value["incidents"]:
             groups.setdefault(item["signature"], []).append(item)
-        tracker_incidents = _tracker_incidents(target_config, bd) if groups else {}
+        tracker_incidents, duplicates = _tracker_incidents(target_config, bd) if groups else ({}, {})
         for key, items in sorted(groups.items()):
             summary = {"stage": items[0]["stage"], "blocker": items[0]["blocker"],
                        "diagnostic": items[0]["diagnostic"],
@@ -211,12 +217,19 @@ def sync(config, bd):
                 if cached_here:
                     issue = _indexed_tracker_issue(target_config, bd, key, task_id) or issue
                 task_id = issue["id"]
-                saved = _saved_summary(issue)
-                unchanged = saved == summary if saved is not None else (
-                    cached_here and task_id == previous.get("task_id")
-                    and previous.get("fingerprint") == fingerprint
-                )
-                if issue["status"] == "closed" and not unchanged and not summary["currently_recovered"]:
+                prior_issues = [issue, *duplicates.get((key, task_id), [])]
+                last_exports = [
+                    value["last_seen"] for prior in prior_issues
+                    if (value := _saved_summary(prior)) is not None
+                    and type(value.get("last_seen")) in (float, int)
+                    and math.isfinite(value["last_seen"])
+                ]
+                if last_exports:
+                    recurred = summary["last_seen"] > max(last_exports)
+                else:
+                    recurred = not (cached_here and task_id == previous.get("task_id")
+                                    and previous.get("fingerprint") == fingerprint)
+                if issue["status"] == "closed" and recurred and not summary["currently_recovered"]:
                     bd(target_config, "update", task_id, "--status=open")
             else:
                 issue = bd(target_config, "create", "--type=bug", "--priority=1",

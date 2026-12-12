@@ -378,6 +378,44 @@ class FeedbackTests(unittest.TestCase):
         sync(self.config, bd)
         self.assertIn('--status=open', actions)
 
+    def test_duplicate_export_prevents_false_recurrence_after_remapping(self):
+        observe(self.store, self.job, self.failure)
+        key = report(self.config)['incidents'][0]['signature']
+        original = {'id': 'original', 'status': 'open', 'metadata': {'factory_reliability_key': key}}
+        canonical = {'id': 'canonical', 'status': 'closed', 'metadata': {'factory_reliability_key': key}}
+        issues = [original]
+        actions = []
+
+        def bd(config, action, *args, **kwargs):
+            if action == 'list':
+                return issues
+            if action == 'show':
+                return [issue for issue in issues if args == ('--id=' + issue['id'],)]
+            self.assertEqual('update', action)
+            actions.append(args[:2])
+            if args[1] == '--set-metadata':
+                matched = next(issue for issue in issues if issue['id'] == args[0])
+                matched['metadata']['factory_reliability'] = args[2].split('=', 1)[1]
+
+        sync(self.config, bd)
+        original.update(status='closed', dependencies=[{'type': 'duplicates', 'depends_on_id': 'canonical'}])
+        issues.append(canonical)
+        path = self.root / 'state/reliability/beads-index.json'
+        old_index = path.read_text()
+        sync(self.config, bd)
+        self.assertNotIn(('canonical', '--status=open'), actions)
+        self.assertEqual('canonical', json.loads(path.read_text())[key]['task_id'])
+        canonical['metadata'].pop('factory_reliability')
+        path.unlink()
+        sync(self.config, bd)
+        self.assertNotIn(('canonical', '--status=open'), actions)
+
+        path.write_text(old_index)
+        self.job['attempt_dir'] = 'new-occurrence'
+        observe(self.store, self.job, self.failure)
+        sync(self.config, bd)
+        self.assertIn(('canonical', '--status=open'), actions)
+
     def test_one_job_recovery_cannot_mask_another_unresolved_job(self):
         observe(self.store, self.job, self.failure)
         second = {**self.job, 'id': 'second', 'attempt_dir': 'second-attempt'}
