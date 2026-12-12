@@ -20,19 +20,22 @@ def bd(config, *args, json_result=False):
     return json.loads(result.stdout) if json_result else None
 
 
-def reviews_clear(config):
+def reviews_clear(config, *, number=None):
     remote = git(config["repo"], "remote", "get-url", "origin")
     match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?$", remote)
     if not match:
         raise RuntimeError("github_repository_unavailable")
     repository = "/".join(match.groups())
-    result = command([config.get("gh_executable", "gh"), "pr", "list", "--repo", repository,
-                      "--author", "@me", "--state", "open", "--limit", "100", "--json", "number"], timeout=30)
-    if result.returncode:
-        raise RuntimeError("github_reviews_unavailable")
-    prs = json.loads(result.stdout)
-    if len(prs) >= 100:
-        raise RuntimeError("github_review_scan_incomplete")
+    if number is None:
+        result = command([config.get("gh_executable", "gh"), "pr", "list", "--repo", repository,
+                          "--author", "@me", "--state", "open", "--limit", "100", "--json", "number"], timeout=30)
+        if result.returncode:
+            raise RuntimeError("github_reviews_unavailable")
+        prs = json.loads(result.stdout)
+        if len(prs) >= 100:
+            raise RuntimeError("github_review_scan_incomplete")
+    else:
+        prs = [{"number": number}]
     owner, name = match.groups()
     for pr in prs:
         cursor = None
@@ -164,12 +167,22 @@ def _reconcile(config, store, enqueue_function, task_id):
             args += ["--status=in_review"]
         bd(config, *args)
         if job["stage"] == "integrated":
-            verified = command(["git", "merge-base", "--is-ancestor", job["revision"], config["base_branch"]], cwd=config["repo"])
+            github_merge = job["payload"].get("github_merge")
+            base = config["base_branch"]
+            if github_merge:
+                remote_base = f"refs/remotes/origin/{base}"
+                if command(["git", "merge-base", "--is-ancestor", github_merge, remote_base], cwd=config["repo"]).returncode:
+                    raise RuntimeError("github_merge_unverified")
+                base = github_merge
+            verified = command(["git", "merge-base", "--is-ancestor", job["revision"], base], cwd=config["repo"])
             if verified.returncode or job["reviewed_revision"] != job["revision"]:
                 raise RuntimeError("integrated_revision_unverified")
             if issue["status"] != "closed":
-                bd(config, "close", job["task_id"], "--reason=Factory verified exact tested/reviewed revision " + job["revision"]
-                   + " integrated locally after a verified code checkpoint. No application data changed.")
+                if github_merge:
+                    reason = f"Factory: verified GitHub PR #{job['payload']['github_pr']} merge {github_merge}; tested and reviewed revision {job['revision']}."
+                else:
+                    reason = "Factory verified exact tested/reviewed revision " + job["revision"] + " integrated locally after a verified code checkpoint. No application data changed."
+                bd(config, "close", job["task_id"], "--reason=" + reason)
         markers[job["id"]] = fingerprint
         write_json(marker_path, markers)
     active = bd(config, "list", "--status=in_progress", json_result=True)

@@ -94,6 +94,9 @@ def sanitize_result(value) -> dict:
         result["tests_passed"] = value["tests_passed"]
     if isinstance(value.get("review_result"), str) and value["review_result"] in {"approved", "changes_requested"}:
         result["review_result"] = value["review_result"]
+    evidence = value.get("review_evidence_digest")
+    if result.get("review_result") == "approved" and isinstance(evidence, str) and re.fullmatch(r"[a-f0-9]{64}", evidence):
+        result["review_evidence_digest"] = evidence
     diagnostic = value.get("diagnostic")
     if isinstance(diagnostic, dict):
         safe = {}

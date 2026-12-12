@@ -15,7 +15,7 @@ import time
 import uuid
 
 from .adapters import builder, verifier
-from .config import command, git, load, write_json
+from .config import command, git, github_delivery_enabled, load, write_json
 from .external_delivery import verified_deliveries
 from .integration import integrate_ready
 from .recovery import code_checkpoint, restore_code_into
@@ -30,7 +30,11 @@ def public_jobs(jobs):
     values = [{key: job[key] for key in fields} for job in jobs]
     for value, job in zip(values, jobs):
         from .worker import sanitize_result
-        diagnostic = sanitize_result(job.get("outcome", {})).get("diagnostic")
+        outcome = sanitize_result(job.get("outcome", {}))
+        evidence_digest = outcome.get("review_evidence_digest")
+        if evidence_digest and value["reviewed_revision"] == value["revision"]:
+            value["review_evidence_digest"] = evidence_digest
+        diagnostic = outcome.get("diagnostic")
         if diagnostic:
             value["diagnostic"] = diagnostic
         value["decision_id"] = job.get("payload", {}).get("decision_id", "")
@@ -116,7 +120,15 @@ def enqueue(config, task_id, requirements, runtime=None, acceptance="", allowed_
         for job in store.jobs():
             if job["task_id"] == task_id:
                 return job
-        base = git(config["repo"], "rev-parse", config["base_branch"])
+        base_ref = config["base_branch"]
+        if github_delivery_enabled(config):
+            from .github_delivery import verified_repository
+            verified_repository(config)
+            remote_ref = f"refs/remotes/origin/{base_ref}"
+            if command(["git", "fetch", "origin", f"refs/heads/{base_ref}:{remote_ref}"], cwd=config["repo"]).returncode:
+                raise RuntimeError("github_delivery_base_unavailable")
+            base_ref = remote_ref
+        base = git(config["repo"], "rev-parse", base_ref)
         branch = "factory/" + task_id
         worktree = Path(config["state_dir"]) / "worktrees" / task_id
         worktree.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -164,6 +176,8 @@ def run(config_path):
     scan_process = None
     scan_next_run = 0
     tracker_next_run = 0
+    delivery_next_run = 0
+    delivery_process = None
     tracker_status = {"status": "not_checked"}
     feedback_process = None
     feedback_next_run = 0
@@ -173,6 +187,7 @@ def run(config_path):
             refreshed = load(config_path)
             if refreshed["repo"] != config["repo"] or refreshed["state_dir"] != config["state_dir"]:
                 raise RuntimeError("running_project_configuration_changed")
+            config["github_delivery"] = refreshed.get("github_delivery")
             for key in ("task_policy", "integration_policy", "auto_merge"):
                 if key in refreshed:
                     config[key] = refreshed[key]
@@ -197,8 +212,21 @@ def run(config_path):
             snapshot["tracker"] = tracker_status
             heartbeat(snapshot, ready=True, phase="integrating", state="running")
             try:
-                integrate_ready(supervisor, config)
                 snapshot["integration_error"] = ""
+                if github_delivery_enabled(config):
+                    delivery_exit = delivery_process.poll() if delivery_process else None
+                    if delivery_exit:
+                        snapshot["integration_error"] = "github_delivery_requires_attention"
+                    if time.time() >= delivery_next_run and (not delivery_process or delivery_exit is not None):
+                        delivery_next_run = time.time() + 30
+                        delivery_process = subprocess.Popen(
+                            [sys.executable, "-m", "factory", "--config", str(config_path), "deliver-github"],
+                            cwd=package_root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+                else:
+                    if delivery_process and delivery_process.poll() is None:
+                        terminate_delivery(delivery_process)
+                    integrate_ready(supervisor, config)
             except Exception:
                 snapshot["integration_error"] = "integration_requires_attention"
             snapshot["jobs"] = public_jobs(supervisor.store.jobs())
@@ -229,8 +257,17 @@ def run(config_path):
                 scan_next_run = time.time() + 60
             supervisor._stop.wait(config.get("poll_seconds", 3))
     finally:
+        if delivery_process and delivery_process.poll() is None:
+            terminate_delivery(delivery_process)
         supervisor.close()
         heartbeat({"jobs": public_jobs(supervisor.store.jobs())}, phase="stopped", state="stopped")
+
+
+def terminate_delivery(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
 
 
 def main():
@@ -241,6 +278,7 @@ def main():
     init.add_argument("--repo", type=Path, required=True)
     init.add_argument("--state-dir", type=Path, required=True)
     sub.add_parser("run")
+    sub.add_parser("deliver-github")
     mode = sub.add_parser("set-mode")
     mode.add_argument("mode", choices=["documentation", "source-review", "source-integrate"])
     submit = sub.add_parser("submit")
@@ -310,6 +348,7 @@ def main():
             policy(config)
             if config.get("integration_checkout_isolated") is not True:
                 raise ValueError("integration_checkout_isolation_required")
+        config.pop("github_delivery", None)
         config.update(task_policy="documentation_only" if args.mode == "documentation" else "source",
                       integration_policy="reviewed_code" if args.mode == "source-integrate" else "documentation_only",
                       auto_merge=True)
@@ -328,6 +367,10 @@ def main():
             print(json.dumps({"status": "supervisor_not_ready", "task_id": args.task}))
             return
         print(json.dumps(reconcile(config, Store(config["state_dir"]), enqueue, task_id=args.task), sort_keys=True))
+    elif args.action == "deliver-github":
+        if github_delivery_enabled(config):
+            from .github_delivery import deliver_locked
+            deliver_locked(config, Store(config["state_dir"]))
     elif args.action == "status":
         while True:
             print(json.dumps(status(config), sort_keys=True, indent=2), flush=True)

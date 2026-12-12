@@ -334,3 +334,35 @@ data. Process recovery tests need normal user process-inspection permissions.
 ## License
 
 Licensed under the [MIT License](../LICENSE).
+
+## Automatic GitHub delivery for BuchOS
+
+To opt in, set `github_delivery` to
+`{"repository": "bucholcm/buchos", "enabled": true}`, `auto_merge` to true,
+and keep `tracker_enabled` true and `integration_policy` disabled. An
+unqualified repository entry or `enabled: false` keeps delivery off. Factory
+verifies the fetch and push origins before using GitHub. LaunchAgent requires a
+working authenticated `gh` and Git remote.
+
+Factory prepares one commit directly on the job base before testing and review,
+so unpublished attempt commits and their contents stay local. The exact clean,
+tested, independently reviewed revision can be pushed only with locally verified
+evidence. The PR contains the revision and SHA-256 of the
+reviewed screenshot set. To see the screenshots locally, open
+`<state_dir>/jobs/<job-id>/evidence/<revision>/`. Existing approvals without
+a receipt and jobs without independently verified screenshots stay available
+for manual delivery. Private screenshots stay local.
+
+Factory waits for all BuchOS CI gates, a clean merge state and no unresolved
+review threads. The remote base must still match the tested job base. GitHub
+branch protection must enforce strict required checks for all BuchOS gates
+bound to the GitHub Actions app, conversation resolution, and administrator
+compliance. Without verifiable protection Factory can create the PR, but it
+does not merge. Changes to the CI entry points require manual delivery,
+including GitHub workflows and local actions, the Makefile, package and
+dependency manifests, build/test runner configuration, and the directly invoked
+repository CI helper scripts.
+
+A merge targets only the expected PR head; Factory confirms the merge and
+reviewed revision are in the fetched remote base before closing the ticket.
+Fetch updates only the remote tracking ref. BuchOS activation remains separate.

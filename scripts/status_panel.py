@@ -145,6 +145,8 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
                       f"  Fix cycles: {progress.get('fix_cycles', 0)} | Attempts started: {progress.get('attempts_started', 0)}"]
         if progress.get("retry_in_seconds") is not None:
             lines += [f"  Retry in: {duration(progress['retry_in_seconds'])}"]
+        if job.get("review_evidence_digest"):
+            lines += [f"  Verified evidence: jobs/{job['id']}/evidence/{job['reviewed_revision']}/"]
         lines += usage_lines(job.get('usage')) + ['']
         delivery = job.get("external_delivery")
         if delivery:
