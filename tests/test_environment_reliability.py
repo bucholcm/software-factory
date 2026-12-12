@@ -10,7 +10,7 @@ from unittest.mock import patch
 from factory.adapters import _agent, _gates, runtime_environment
 from factory.config import git
 from factory.environment import ExecutionFailure, prepare
-from factory.reliability import observe, report, sync, dispatch
+from factory.reliability import retire_repair, observe, report, sync, dispatch
 from factory.store import Store
 from factory.supervisor import Supervisor
 from factory.worker import sanitize_result
@@ -479,7 +479,10 @@ class FeedbackTests(unittest.TestCase):
         path = self.root / 'repair-config.json'
         path.write_text(json.dumps(target))
         config = {**self.config, 'repo': str(app), 'reliability_repair_config': str(path),
-                  'reliability_factory_repo': str(factory)}
+                  'reliability_factory_repo': str(factory), 'runtime': 'codex',
+                  'integration_policy': 'disabled'}
+        source_path = self.root / 'source-config.json'
+        source_path.write_text(json.dumps(config))
         observe(self.store, self.job, self.failure)
         with patch('factory.cli.status', return_value={'status': 'running', 'ready': True}):
             value = dispatch(config)
@@ -489,6 +492,78 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(['factory', 'tests'], job['payload']['allowed_paths'])
         self.assertNotIn('synthetic-private', job['payload']['requirements'])
         self.assertEqual('disabled', json.loads(path.read_text())['integration_policy'])
+
+        repair_store = Store(target['state_dir'])
+        repair_store.update(job['id'], stage='ready')
+        with self.assertRaisesRegex(ValueError, 'ready_repair_requires_superseding_revision'):
+            retire_repair(path, source_path, job['id'])
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(path, source_path, job['id'], superseded_by='a' * 40)
+        revision = git(factory, 'rev-parse', 'main')
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(path, source_path, job['id'], superseded_by=revision)
+        git(factory, 'tag', '-a', 'base-alias', '-m', 'Annotated original base', revision)
+        annotated_base = git(factory, 'rev-parse', 'base-alias')
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(path, source_path, job['id'], superseded_by=annotated_base)
+        bad_config = self.root / 'copied-repair-config.json'
+        bad_config.write_text(json.dumps({**target, 'repo': str(app), 'state_dir': config['state_dir']}))
+        from factory.cli import enqueue
+        unrelated = enqueue({**config, 'task_policy': 'source', 'base_branch': 'main'},
+                            'application-job', 'Synthetic application change')
+        self.store.update(unrelated['id'], stage='failed')
+        with self.assertRaisesRegex(ValueError, 'repair_project_binding_missing'):
+            retire_repair(bad_config, source_path, unrelated['id'])
+        path.write_text(bad_config.read_text())
+        with self.assertRaisesRegex(ValueError, 'repair_project_binding_missing'):
+            retire_repair(path, source_path, unrelated['id'])
+        second_app = self.root / 'second-application'
+        second_app.mkdir()
+        git(second_app, 'init')
+        second_config = self.root / 'second-source-config.json'
+        second_config.write_text(json.dumps({**config, 'repo': str(second_app),
+                                             'state_dir': str(self.root / 'second-state'),
+                                             'reliability_repair_config': str(bad_config),
+                                             'reliability_factory_repo': str(app)}))
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(bad_config, second_config, unrelated['id'])
+        path.write_text(json.dumps(target))
+        git(factory, 'commit', '--allow-empty', '-m', 'Synthetic replacement on the repair base')
+        revision = git(factory, 'rev-parse', 'main')
+        retired = retire_repair(path, source_path, job['id'], superseded_by=revision)
+        self.assertEqual('retired', retired['stage'])
+        self.assertEqual({'prior_stage': 'ready', 'superseded_by': revision}, retired['outcome']['repair_retirement'])
+        self.assertEqual(retired, retire_repair(path, source_path, job['id'], superseded_by=revision))
+        with self.assertRaisesRegex(ValueError, 'job_not_resumable'):
+            repair_store.resume(job['id'])
+
+        with patch('factory.cli.status', return_value={'status': 'running', 'ready': True}):
+            self.assertEqual('no_new_repair_work', dispatch(config)['status'])
+            self.job['attempt_dir'] = 'attempt-2'
+            observe(self.store, self.job, {**self.failure, 'blocker': 'agent_process_failed'})
+            dispatched = dispatch(config)
+        self.assertEqual('repair_dispatched', dispatched['status'])
+        self.assertNotEqual(job['id'], dispatched['job_id'])
+        failed = repair_store.get(dispatched['job_id'])
+        legacy_payload = {key: value for key, value in failed['payload'].items() if key != 'origin'}
+        failed = repair_store.update(failed['id'], stage='failed', outcome=self.failure, payload=legacy_payload)
+        retired = retire_repair(path, source_path, failed['id'])
+        self.assertEqual('failed', retired['outcome']['repair_retirement']['prior_stage'])
+        self.assertEqual(self.failure['diagnostic'], retired['outcome']['diagnostic'])
+
+        manual = enqueue(target, 'legacy-reviewed-1', 'Synthetic legacy repair')
+        repair_store.update(manual['id'], stage='ready', tests_passed=True,
+                            revision=revision, reviewed_revision=revision, review_result='approved')
+        git(factory, 'commit', '--allow-empty', '-m', 'Unrelated revision')
+        unrelated_revision = git(factory, 'rev-parse', 'main')
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(path, source_path, manual['id'], superseded_by=unrelated_revision)
+        git(factory, 'commit', '--allow-empty', '-m', 'Deliver the repair (legacy-reviewed-1)')
+        replacement = git(factory, 'rev-parse', 'main')
+        self.assertEqual('retired', retire_repair(path, source_path, manual['id'],
+                                                 superseded_by=replacement)['stage'])
+
+
         target['repo'] = str(app)
         path.write_text(json.dumps(target))
         with self.assertRaisesRegex(ValueError, 'repair_requires_separate_factory_repository'):

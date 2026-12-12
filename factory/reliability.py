@@ -240,6 +240,85 @@ def sync(config, bd):
             "unresolved_canonical_issues": unresolved, "unavailable_sources": report_value["unavailable_sources"]}
 
 
+def retire_repair(config_path, source_config_path, job_id, *, superseded_by=None):
+    """Release a stopped repair slot referenced by an application config."""
+    from .config import command, git, load
+    from .store import Store
+    from .worker import group_exists, process_matches
+
+    config, source = load(config_path), load(source_config_path)
+    target_config = source.get("reliability_repair_config")
+    repair_repo = source.get("reliability_factory_repo")
+    if (not target_config or Path(target_config).resolve() != Path(config_path).resolve()
+            or not repair_repo or source["state_dir"] == config["state_dir"]):
+        raise ValueError("repair_project_binding_missing")
+    common = lambda repo: git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common(repair_repo) != common(config["repo"]) or common(source["repo"]) == common(config["repo"]):
+        raise ValueError("repair_project_binding_missing")
+    if (config.get("role") != "factory-repair" or config.get("task_policy") != "source"
+            or config.get("integration_policy") != "disabled" or config.get("tracker_enabled")
+            or config.get("github_delivery")):
+        raise ValueError("factory_repair_service_required")
+    store = Store(config["state_dir"])
+    with ((store.state_dir / "reliability-dispatch.lock").open("a+") as dispatch_lock,
+          (store.state_dir / "github-delivery.lock").open("a+") as delivery_lock):
+        fcntl.flock(dispatch_lock, fcntl.LOCK_EX)
+        fcntl.flock(delivery_lock, fcntl.LOCK_EX)
+        job = store.get(job_id)
+        if not job or job["stage"] not in {"ready", "blocked", "failed", "retired"}:
+            raise ValueError("repair_job_not_stopped")
+        worktree = Path(job["worktree"]).resolve()
+        if (worktree.parent != store.state_dir / "worktrees" or not job["branch"].startswith("factory/")
+                or common(worktree) != common(config["repo"])):
+            raise ValueError("repair_job_origin_mismatch")
+        if job["stage"] == "retired":
+            if job["outcome"].get("repair_retirement", {}).get("superseded_by") != superseded_by:
+                raise ValueError("repair_retirement_already_recorded")
+            return job
+        if job["pid"] and (process_matches(job["pid"], job["process_identity"]) or group_exists(job["pid"])):
+            raise ValueError("repair_worker_still_running")
+        if superseded_by is None:
+            if job["stage"] == "ready":
+                raise ValueError("ready_repair_requires_superseding_revision")
+        else:
+            base = job["payload"].get("base_revision", "")
+            if (not re.fullmatch(r"[a-f0-9]{40}", superseded_by)
+                    or not re.fullmatch(r"[a-f0-9]{40}", base) or superseded_by == base
+                    or command(["git", "cat-file", "-t", superseded_by],
+                               cwd=config["repo"]).stdout.strip() != "commit"
+                    or command(["git", "merge-base", "--is-ancestor", base, superseded_by],
+                               cwd=config["repo"]).returncode
+                    or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],
+                               cwd=config["repo"]).returncode):
+                raise ValueError("superseding_revision_not_on_repair_base")
+        origin = job["payload"].get("origin")
+        candidates = report(source)["incidents"]
+        if origin is not None:
+            owned = any(origin == {"incident_signature": item["signature"], "project_key": item["project_key"]}
+                        and job["task_id"] == "factory-reliability-" + item["signature"][:24]
+                        for item in candidates)
+        elif job["stage"] == "ready" and superseded_by:
+            # Older manually enqueued repair jobs lack origin metadata.
+            # Accept a reviewed one only if the replacement history names it.
+            task = re.escape(job["task_id"])
+            owned = (job["tests_passed"] and job["review_result"] == "approved"
+                     and job["reviewed_revision"] == job["revision"]
+                     and bool(git(config["repo"], "log", "-1", "--format=%H", "--extended-regexp",
+                                  f"--grep=(^|[^[:alnum:]_.-]){task}([^[:alnum:]_.-]|$)",
+                                  f"{base}..{superseded_by}")))
+        else:
+            project_key = hashlib.sha256(source["state_dir"].encode()).hexdigest()[:16]
+            owned = any(item["project_key"] == project_key
+                        and job["task_id"] == "factory-reliability-" + item["signature"][:24]
+                        for item in candidates)
+        if not owned:
+            raise ValueError("repair_job_origin_mismatch")
+        outcome = {**job["outcome"], "repair_retirement": {
+            "prior_stage": job["stage"], "superseded_by": superseded_by,
+        }}
+        return store.update(job_id, expected_updated_at=job["updated_at"], stage="retired", outcome=outcome)
+
+
 def dispatch(config):
     """Send bounded repair work to a separate, explicitly configured factory.
 
@@ -278,7 +357,7 @@ def dispatch(config):
     with (store.state_dir / "reliability-dispatch.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Ready branches still reserve their scope until a human resolves them.
-        if any(j["stage"] != "integrated" for j in store.jobs()):
+        if any(j["stage"] not in {"integrated", "retired"} for j in store.jobs()):
             return {"status": "repair_capacity_reserved"}
         for item in sorted(report(config)["incidents"], key=lambda x: x["last_seen"]):
             if item["recovered_at"] is not None:
