@@ -87,6 +87,72 @@ def report(config):
     return {"incidents": incidents, "unavailable_sources": unavailable}
 
 
+INCIDENT_LABEL = "factory-reliability"
+INCIDENT_KEY = "factory_reliability_key"
+TRACKER_SCAN_LIMIT = 1001
+
+
+def _tracker_issue_key(issue):
+    if (not isinstance(issue, dict) or not isinstance(issue.get("id"), str)
+            or not issue["id"] or not isinstance(issue.get("status"), str)):
+        raise ValueError("invalid_reliability_tracker_issue")
+    metadata = issue.get("metadata")
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("invalid_reliability_tracker_issue")
+    return metadata.get(INCIDENT_KEY)
+
+
+def _duplicate_issue(issue):
+    return any(dependency.get("type", dependency.get("dependency_type")) == "duplicates"
+               for dependency in issue.get("dependencies") or [])
+
+
+def _tracker_incidents(config, bd):
+    rows = bd(config, "list", "--all", "--has-metadata-key=" + INCIDENT_KEY,
+              f"--limit={TRACKER_SCAN_LIMIT}", json_result=True)
+    if not isinstance(rows, list) or len(rows) >= TRACKER_SCAN_LIMIT:
+        raise RuntimeError("reliability_tracker_scan_incomplete")
+    by_key = {}
+    seen_ids = set()
+    for issue in rows:
+        key = _tracker_issue_key(issue)
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key) or issue["id"] in seen_ids:
+            raise ValueError("invalid_reliability_tracker_issue")
+        seen_ids.add(issue["id"])
+        by_key.setdefault(key, []).append(issue)
+    return by_key
+
+
+def _saved_summary(issue):
+    summary = issue["metadata"].get("factory_reliability")
+    if isinstance(summary, str):
+        try:
+            summary = json.loads(summary)
+        except ValueError:
+            return None
+    return summary if isinstance(summary, dict) else None
+
+
+def _indexed_tracker_issue(config, bd, key, task_id):
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    try:
+        rows = bd(config, "show", "--id=" + task_id, json_result=True)
+    except RuntimeError:
+        # A stale ID and an unavailable tracker can both make show fail. An
+        # exact metadata scan can still find the issue. It must succeed first.
+        return None
+    if not isinstance(rows, list) or len(rows) > 1:
+        raise ValueError("invalid_reliability_tracker_issue")
+    if rows:
+        issue = rows[0]
+        if _tracker_issue_key(issue) == key and issue["id"] == task_id and not _duplicate_issue(issue):
+            return issue
+    return None
+
+
 def sync(config, bd):
     target = config.get("reliability_tracker_repo")
     if not target:
@@ -95,7 +161,8 @@ def sync(config, bd):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A CLI invocation and the supervisor may export concurrently.
     from .config import git
-    common = Path(git(target, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    tracker_repo = str(Path(target).resolve())
+    common = Path(git(tracker_repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     with (common / "factory-reliability-sync.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         report_value = report(config)
@@ -104,11 +171,14 @@ def sync(config, bd):
             index = json.loads(index_path.read_text())
         except (OSError, ValueError):
             index = {}
-        target_config = {**config, "repo": target}
-        exported = 0
+        if not isinstance(index, dict):
+            index = {}
+        target_config = {**config, "repo": tracker_repo}
+        exported, unresolved = 0, 0
         groups = {}
         for item in report_value["incidents"]:
             groups.setdefault(item["signature"], []).append(item)
+        tracker_incidents = _tracker_incidents(target_config, bd) if groups else {}
         for key, items in sorted(groups.items()):
             summary = {"stage": items[0]["stage"], "blocker": items[0]["blocker"],
                        "diagnostic": items[0]["diagnostic"],
@@ -116,16 +186,41 @@ def sync(config, bd):
                        "projects": len(items), "last_seen": max(i["last_seen"] for i in items),
                        "currently_recovered": all(i["recovered_at"] is not None for i in items)}
             fingerprint = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()
-            previous = index.get(key, {})
-            if previous.get("fingerprint") == fingerprint:
+            previous = index.get(key)
+            if not isinstance(previous, dict):
+                previous = {}
+            known_issues = tracker_incidents.get(key, [])
+            issue = min((item for item in known_issues if not _duplicate_issue(item)),
+                        key=lambda item: (item["status"] == "closed", item.get("created_at") or "", item["id"]),
+                        default=None)
+            if issue is None and known_issues:
+                unresolved += 1
                 continue
-            # Search even after a lost local index / crash after remote creation.
-            found = bd(target_config, "search", key, json_result=True)
-            matches = [i for i in found if i.get("metadata", {}).get("factory_reliability_key") == key]
-            if matches:
-                issue = matches[0]
+            task_id = previous.get("task_id")
+            cached_here = previous.get("tracker_repo") in (None, tracker_repo)
+            if (issue is not None and task_id == issue["id"]
+                    and previous.get("tracker_repo") == tracker_repo
+                    and previous.get("fingerprint") == fingerprint
+                    and _saved_summary(issue) == summary):
+                continue
+            if issue is not None:
+                if cached_here:
+                    issue = _indexed_tracker_issue(target_config, bd, key, task_id) or issue
                 task_id = issue["id"]
-                if issue.get("status") == "closed" and not summary["currently_recovered"]:
+                # Every record with this incident key is evidence of the same
+                # occurrence, even if Beads has remapped its duplicate twice.
+                last_exports = [
+                    value["last_seen"] for prior in [issue, *known_issues]
+                    if (value := _saved_summary(prior)) is not None
+                    and type(value.get("last_seen")) in (float, int)
+                    and math.isfinite(value["last_seen"])
+                ]
+                if last_exports:
+                    recurred = summary["last_seen"] > max(last_exports)
+                else:
+                    recurred = not (cached_here and task_id == previous.get("task_id")
+                                    and previous.get("fingerprint") == fingerprint)
+                if issue["status"] == "closed" and recurred and not summary["currently_recovered"]:
                     bd(target_config, "update", task_id, "--status=open")
             else:
                 issue = bd(target_config, "create", "--type=bug", "--priority=1",
@@ -134,14 +229,15 @@ def sync(config, bd):
                            "Reproduce in a disposable project, add a regression test, run full factory checks and independent exact-revision review. "
                            "Validate a candidate runtime against the affected project before controlled rollout. "
                            "Do not change application requirements, weaken gates or edit a running runtime. Reliability key: " + key,
-                           "--labels=factory-reliability",
-                           "--metadata=" + json.dumps({"factory_reliability_key": key}), json_result=True)
+                           "--labels=" + INCIDENT_LABEL,
+                           "--metadata=" + json.dumps({INCIDENT_KEY: key}), json_result=True)
                 task_id = issue["id"]
             bd(target_config, "update", task_id, "--set-metadata", "factory_reliability=" + json.dumps(summary, sort_keys=True))
-            index[key] = {"task_id": task_id, "fingerprint": fingerprint}
+            index[key] = {"task_id": task_id, "fingerprint": fingerprint, "tracker_repo": tracker_repo}
             write_json(index_path, index)
             exported += 1
-    return {"status": "synced", "updated": exported, "unavailable_sources": report_value["unavailable_sources"]}
+    return {"status": "partially_synced" if unresolved else "synced", "updated": exported,
+            "unresolved_canonical_issues": unresolved, "unavailable_sources": report_value["unavailable_sources"]}
 
 
 def dispatch(config):

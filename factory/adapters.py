@@ -240,6 +240,14 @@ def _delivery_revision(job, revision):
     return candidate
 
 
+def _requested_model(config, runtime, review):
+    if runtime == "codex":
+        return config.get("codex_model")
+    if review:
+        return config.get("opencode_review_model") or config.get("opencode_model")
+    return config.get("opencode_model")
+
+
 def _agent(job, config, result_path):
     review = job["stage"] == "reviewing"
     runtime = config.get("review_runtime", job["runtime"]) if review else job["runtime"]
@@ -248,6 +256,7 @@ def _agent(job, config, result_path):
     # "verified" flag or a cooperative canary probe cannot provide one.
     if runtime == "opencode" and not review and config.get("opencode_sandbox") != "seatbelt":
         raise RuntimeError("opencode_implementation_sandbox_unconfigured")
+    requested_model = _requested_model(config, runtime, review)
     raw_path = result_path.parent / "native-result.json"
     schema_path = result_path.parent / "schema.json"
     write_json(schema_path, SCHEMA)
@@ -286,7 +295,6 @@ def _agent(job, config, result_path):
     env = runtime_environment()
     env = prepare(job, config, result_path.parent, env)
     if runtime == "codex":
-        requested_model = config.get("codex_model")
         collector = Collector(job, runtime, result_path.parent / 'usage.json', config, requested_model)
         argv = [config["codex_executable"], "exec", "--ephemeral", "--json", "--sandbox",
                 "read-only" if review else "workspace-write", "-c", 'approval_policy="never"',
@@ -317,7 +325,6 @@ def _agent(job, config, result_path):
         finally:
             raw_path.unlink(missing_ok=True)
     else:
-        requested_model = config.get('opencode_model')
         collector = Collector(job, runtime, result_path.parent / 'usage.json', config, requested_model)
         core = [config["opencode_executable"]]
         if review:

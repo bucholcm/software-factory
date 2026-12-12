@@ -8,7 +8,7 @@ import shutil as shutil_module
 from pathlib import Path
 from unittest.mock import patch
 
-from factory.adapters import _agent, _delivery_revision, _extract_agent_json, _seatbelt_opencode_argv
+from factory.adapters import _agent, _delivery_revision, _extract_agent_json, _requested_model, _seatbelt_opencode_argv
 from factory.config import git, load
 from factory.evidence import screenshot_digest
 from factory.worker import sanitize_result
@@ -177,6 +177,41 @@ class OpenCodeImplementationTests(unittest.TestCase):
             "status": "blocked", "blocker": "screenshot_evidence_missing",
         })
 
+
+    def test_review_uses_review_model_when_configured(self):
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess([], 0,
+                   stdout=completed_response(review_result="approved", findings=[]))) as agent:
+            _agent(self.job("reviewing"), self.config(
+                opencode_model="provider/implementation",
+                opencode_review_model="provider/reviewer"), self.attempt / "result.json")
+        argv = agent.call_args.args[0]
+        self.assertIn("--model", argv)
+        self.assertIn("provider/reviewer", argv)
+        self.assertNotIn("provider/implementation", argv)
+        usage = json.loads((self.attempt / "usage.json").read_text())
+        self.assertEqual(usage["requested_model"], "provider/reviewer")
+
+    def test_review_falls_back_to_opencode_model(self):
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess([], 0,
+                   stdout=completed_response(review_result="approved", findings=[]))) as agent:
+            _agent(self.job("reviewing"), self.config(opencode_model="provider/implementation"),
+                   self.attempt / "result.json")
+        argv = agent.call_args.args[0]
+        self.assertIn("provider/implementation", argv)
+        usage = json.loads((self.attempt / "usage.json").read_text())
+        self.assertEqual(usage["requested_model"], "provider/implementation")
+
+    def test_implementation_ignores_review_model(self):
+        config = {"opencode_model": "provider/implementation",
+                  "opencode_review_model": "provider/reviewer"}
+        self.assertEqual(_requested_model(config, "opencode", False), "provider/implementation")
+        self.assertEqual(_requested_model(config, "opencode", True), "provider/reviewer")
+        # Codex runtime behavior is unchanged by the review-model setting.
+        codex = {"codex_model": "codex/implementation",
+                 "opencode_review_model": "provider/reviewer"}
+        self.assertEqual(_requested_model(codex, "codex", False), "codex/implementation")
+        self.assertEqual(_requested_model(codex, "codex", True), "codex/implementation")
+
     def test_legacy_probe_cannot_invoke_executable_or_claim_verification(self):
         canary = self.root / "called"
         executable = self.root / "fake-opencode"
@@ -222,6 +257,24 @@ class OpenCodeImplementationTests(unittest.TestCase):
             bad.write_text(json.dumps(config))
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "invalid_opencode_implementation_sandbox"):
                 load(bad)
+
+    def test_config_rejects_invalid_opencode_review_model(self):
+        path = self.root / "review-model.json"
+        base = {
+            "repo": str(self.repo),
+            "state_dir": str(self.root / "state"),
+            "runtime": "opencode",
+            "integration_policy": "documentation_only",
+        }
+        for value in ("sk-secret", "ghp_secret", "github_pat_secret", "bad model",
+                      "provider/../model", "", 7, ["provider/model"]):
+            config = dict(base, opencode_review_model=value)
+            path.write_text(json.dumps(config))
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid_runtime_model"):
+                load(path)
+
+        path.write_text(json.dumps(dict(base, opencode_review_model="provider/reviewer")))
+        self.assertEqual(load(path)["opencode_review_model"], "provider/reviewer")
 
     def test_json_strings_with_braces_escapes_and_nesting(self):
         for summary in ("Missing closing } in code", "literal { marker", 'quoted \" and slash \\ and }', "unicode żółć { }\nline"):
