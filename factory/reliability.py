@@ -242,9 +242,11 @@ def sync(config, bd):
 
 def retire_repair(config, job_id, *, superseded_by=None):
     """Release a stopped repair slot while preserving the original attempt."""
-    if config.get("role") != "factory-repair" or config.get("integration_policy") != "disabled":
+    if (config.get("role") != "factory-repair" or config.get("task_policy") != "source"
+            or config.get("integration_policy") != "disabled" or config.get("tracker_enabled")
+            or config.get("github_delivery")):
         raise ValueError("factory_repair_service_required")
-    from .config import command
+    from .config import command, git
     from .store import Store
     from .worker import group_exists, process_matches
     store = Store(config["state_dir"])
@@ -253,6 +255,11 @@ def retire_repair(config, job_id, *, superseded_by=None):
         job = store.get(job_id)
         if not job or job["stage"] not in {"ready", "blocked", "failed", "retired"}:
             raise ValueError("repair_job_not_stopped")
+        worktree = Path(job["worktree"]).resolve()
+        if (worktree.parent != store.state_dir / "worktrees" or not job["branch"].startswith("factory/")
+                or git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                != git(config["repo"], "rev-parse", "--path-format=absolute", "--git-common-dir")):
+            raise ValueError("repair_job_origin_mismatch")
         if job["stage"] == "retired":
             if job["outcome"].get("repair_retirement", {}).get("superseded_by") != superseded_by:
                 raise ValueError("repair_retirement_already_recorded")
@@ -262,10 +269,15 @@ def retire_repair(config, job_id, *, superseded_by=None):
         if superseded_by is None:
             if job["stage"] == "ready":
                 raise ValueError("ready_repair_requires_superseding_revision")
-        elif (not re.fullmatch(r"[a-f0-9]{40}", superseded_by)
-                or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],
-                           cwd=config["repo"]).returncode):
-            raise ValueError("superseding_revision_not_on_repair_base")
+        else:
+            base = job["payload"].get("base_revision", "")
+            if (not re.fullmatch(r"[a-f0-9]{40}", superseded_by)
+                    or not re.fullmatch(r"[a-f0-9]{40}", base) or superseded_by == base
+                    or command(["git", "merge-base", "--is-ancestor", base, superseded_by],
+                               cwd=config["repo"]).returncode
+                    or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],
+                               cwd=config["repo"]).returncode):
+                raise ValueError("superseding_revision_not_on_repair_base")
         outcome = {**job["outcome"], "repair_retirement": {
             "prior_stage": job["stage"], "superseded_by": superseded_by,
         }}

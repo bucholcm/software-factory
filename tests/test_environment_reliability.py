@@ -497,6 +497,17 @@ class FeedbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
             retire_repair(target, job['id'], superseded_by='a' * 40)
         revision = git(factory, 'rev-parse', 'main')
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(target, job['id'], superseded_by=revision)
+        with self.assertRaisesRegex(ValueError, 'factory_repair_service_required'):
+            retire_repair({**target, 'github_delivery': {'enabled': True}}, job['id'], superseded_by=revision)
+        wrong_store = Store(self.root / 'application-state')
+        unrelated = wrong_store.enqueue('application-job', app, 'factory/application-job')
+        wrong_store.update(unrelated['id'], stage='failed')
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair({**target, 'state_dir': str(wrong_store.state_dir)}, unrelated['id'])
+        git(factory, 'commit', '--allow-empty', '-m', 'Synthetic replacement on the repair base')
+        revision = git(factory, 'rev-parse', 'main')
         retired = retire_repair(target, job['id'], superseded_by=revision)
         self.assertEqual('retired', retired['stage'])
         self.assertEqual({'prior_stage': 'ready', 'superseded_by': revision}, retired['outcome']['repair_retirement'])
