@@ -102,9 +102,11 @@ python -m factory --config /private/project/config.json reliability --sync
 Configure `reliability_tracker_repo` to a local Beads repository for repair
 triage. Configure `reliability_sources` with other factory **state directories**
 to aggregate their incidents; do not point it at application databases.
-Export searches for the incident key before creating an issue, including after
-loss of the local index. Recurrence reopens a closed issue when recovery has not
-been observed. An unavailable or older source database is reported explicitly.
+Export verifies the cached issue ID and incident metadata before updating an
+issue. If the cached ID is missing or stale, it scans labeled issues by metadata,
+including closed issues. The scan is bounded and blocks issue creation when the
+result reaches the limit or cannot be read. Recurrence reopens a closed canonical
+issue when recovery has not been observed. An unavailable or older source database is reported explicitly.
 Issues carry the `factory-reliability` label and no implementation-readiness
 labels: a red application test alone is not proof of a factory defect.
 

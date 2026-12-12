@@ -233,7 +233,11 @@ class FeedbackTests(unittest.TestCase):
         def bd(config, action, *args, **kwargs):
             self.assertEqual(self.config['reliability_tracker_repo'], config['repo'])
             calls.append((action, args))
-            if action == 'search':
+            if action == 'show':
+                return [issue for issue in issues if args == ('--id=' + issue['id'],)]
+            if action == 'list':
+                self.assertIn('--all', args)
+                self.assertIn('--has-metadata-key=factory_reliability_key', args)
                 return issues
             if action == 'create':
                 metadata = json.loads(next(a.split('=', 1)[1] for a in args if a.startswith('--metadata=')))
@@ -242,12 +246,73 @@ class FeedbackTests(unittest.TestCase):
                 return issue
         self.assertEqual(1, sync(self.config, bd)['updated'])
         self.assertEqual(0, sync(self.config, bd)['updated'])
-        (self.root / 'state/reliability/beads-index.json').unlink()
-        sync(self.config, bd)
+        for attempt in ('attempt-2', 'attempt-3'):
+            self.job['attempt_dir'] = attempt
+            observe(self.store, self.job, self.failure)
+            if attempt == 'attempt-3':
+                (self.root / 'state/reliability/beads-index.json').unlink()
+            else:
+                issues[0]['status'] = 'closed'
+            self.assertEqual(1, sync(self.config, bd)['updated'])
+        self.assertEqual(1, sum(action == 'show' for action, _ in calls))
+        self.assertEqual(2, sum(action == 'list' for action, _ in calls))
+        self.assertNotIn('search', [action for action, _ in calls])
+        self.assertIn(('update', ('repair-1', '--status=open')), calls)
         self.assertEqual(1, sum(action == 'create' for action, _ in calls))
         values = [args[-1] for action, args in calls if action == 'update']
         self.assertIn('"projects": 2', values[0])
         self.assertNotIn('synthetic-private', str(calls))
+
+    def test_incomplete_tracker_scan_never_creates_incident(self):
+        observe(self.store, self.job, self.failure)
+        incident = report(self.config)['incidents'][0]
+        issue = {'id': 'existing', 'status': 'open', 'metadata': {
+            'factory_reliability_key': incident['signature'],
+        }}
+
+        with patch('factory.reliability.TRACKER_SCAN_LIMIT', 2):
+            for result, error in (([issue, issue], RuntimeError), ({}, RuntimeError),
+                                  ([{'id': 'existing'}], ValueError),
+                                  (RuntimeError('tracker_operation_failed'), RuntimeError)):
+                with self.subTest(result=result):
+                    def bd(config, action, *args, **kwargs):
+                        self.assertEqual('list', action)
+                        self.assertIn('--limit=2', args)
+                        if isinstance(result, Exception):
+                            raise result
+                        return result
+
+                    with self.assertRaises(error):
+                        sync(self.config, bd)
+
+    def test_stale_index_uses_canonical_issue_after_empty_full_text_search(self):
+        observe(self.store, self.job, self.failure)
+        key = report(self.config)['incidents'][0]['signature']
+        path = self.root / 'state/reliability/beads-index.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({key: {'task_id': 'duplicate'}}))
+        canonical = {'id': 'canonical', 'status': 'closed', 'metadata': {'factory_reliability_key': key}}
+        duplicate = {**canonical, 'id': 'duplicate'}
+        calls = []
+
+        def bd(config, action, *args, **kwargs):
+            calls.append((action, args))
+            if action == 'show':
+                return [{**duplicate, 'dependencies': [
+                    {'id': 'canonical', 'dependency_type': 'duplicates'}
+                ]}]
+            if action == 'search':
+                return []
+            if action == 'list':
+                return [{**duplicate, 'dependencies': [
+                    {'depends_on_id': 'canonical', 'type': 'duplicates'}
+                ]}, canonical]
+            self.assertEqual('update', action)
+            self.assertEqual('canonical', args[0])
+
+        self.assertEqual(1, sync(self.config, bd)['updated'])
+        self.assertNotIn('search', [action for action, _ in calls])
+        self.assertEqual('canonical', json.loads(path.read_text())[key]['task_id'])
 
     def test_one_job_recovery_cannot_mask_another_unresolved_job(self):
         observe(self.store, self.job, self.failure)
@@ -279,7 +344,7 @@ class FeedbackTests(unittest.TestCase):
         observe(other, {**self.job, 'id': 'other-job'}, self.failure)
         issues = []
         def bd(config, action, *args, **kwargs):
-            if action == 'search':
+            if action == 'list':
                 snapshot = list(issues)
                 time.sleep(0.03)
                 return snapshot

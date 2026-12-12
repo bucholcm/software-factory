@@ -6,6 +6,9 @@
   runs can request a different model than OpenCode implementation runs. Reviews
   fall back to `opencode_model` when it is unset; Codex behavior is unchanged.
 
+- Reuse Beads incident tickets by verified ID or metadata, including after loss
+  of the local index. Block ticket creation if the tracker scan is incomplete.
+
 ## 0.1.5 — 2026-12-12
 
 - Stage the committed OpenCode Seatbelt profile (`factory/sandbox/opencode-macos.sb`)
