@@ -43,6 +43,11 @@ def write_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def github_delivery_enabled(config):
+    return (config.get("auto_merge") is True
+            and (config.get("github_delivery") or {}).get("enabled") is True)
+
+
 def load(path):
     config = json.loads(Path(path).read_text())
     for field in ("repo", "state_dir"):
@@ -63,6 +68,14 @@ def load(path):
         raise ValueError("unsupported_integration_policy")
     if config["integration_policy"] == "reviewed_code" and config["task_policy"] != "source":
         raise ValueError("source_task_policy_required")
+    if "github_delivery" in config:
+        delivery = config["github_delivery"]
+        if (not isinstance(delivery, dict) or not {"repository"} <= set(delivery) <= {"repository", "enabled"}
+                or type(delivery.get("enabled", False)) is not bool
+                or not isinstance(delivery["repository"], str)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", delivery["repository"])
+                or not config.get("tracker_enabled") or config["integration_policy"] != "disabled"):
+            raise ValueError("invalid_github_delivery_configuration")
     if "environment" in config:
         from .environment import validate_profile
         validate_profile(config["environment"])

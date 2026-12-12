@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-from .config import command, git, load, write_json
+from .config import command, git, github_delivery_enabled, load, write_json
+from .evidence import screenshots as _screenshots, screenshot_digest
 from .scope import verify_paths
 from .security import policy as security_policy, receipt_path
 from .environment import ExecutionFailure, prepare
@@ -31,21 +32,6 @@ SCHEMA = {
                            "detail": {"type": "string"}}, "required": ["file", "line", "detail"]}},
     }, "required": ["status", "review_result", "findings", "question", "screenshot_evidence"],
 }
-
-
-def _screenshots(directory):
-    if directory.is_symlink():
-        return []
-    screenshots = []
-    for path in sorted(directory.glob("*.png")):
-        if (path.is_symlink() or not path.is_file()
-                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}\.png", path.name)
-                or not 8 < path.stat().st_size <= 20 * 1024 * 1024):
-            continue
-        with path.open("rb") as stream:
-            if stream.read(8) == b"\x89PNG\r\n\x1a\n":
-                screenshots.append(path)
-    return screenshots
 
 
 def safe_changed_paths(repo):
@@ -232,6 +218,28 @@ def _seatbelt_opencode_argv(job, result_path, core_argv):
     return argv + ["-f", str(profile.resolve()), *core_argv]
 
 
+def _delivery_revision(job, revision):
+    """Build the final revision for review without publishing attempt history."""
+    repo = job["worktree"]
+    base = job["payload"]["base_revision"]
+    branch = f"refs/heads/{job['branch']}"
+    if git(repo, "symbolic-ref", "HEAD") != branch:
+        raise RuntimeError("github_delivery_worktree_changed")
+    if git(repo, "rev-list", "--parents", "-n", "1", revision).split() == [revision, base]:
+        return revision
+    if command(["git", "merge-base", "--is-ancestor", base, revision], cwd=repo).returncode:
+        raise RuntimeError("github_delivery_invalid_history")
+    tree = git(repo, "rev-parse", f"{revision}^{{tree}}")
+    if tree == git(repo, "rev-parse", f"{base}^{{tree}}"):
+        raise RuntimeError("github_delivery_empty_change")
+    candidate = git(repo, "-c", "user.name=Software Factory", "-c", "user.email=factory@local.invalid",
+                    "commit-tree", tree, "-p", base, "-m", f"feat: implement {job['task_id']}")
+    git(repo, "update-ref", "-m", "Factory: prepare single commit for review", branch, candidate, revision)
+    if git(repo, "status", "--porcelain"):
+        raise RuntimeError("github_delivery_worktree_changed")
+    return candidate
+
+
 def _agent(job, config, result_path):
     review = job["stage"] == "reviewing"
     runtime = config.get("review_runtime", job["runtime"]) if review else job["runtime"]
@@ -247,8 +255,10 @@ def _agent(job, config, result_path):
     scratch = result_path.parent / "agent-scratch"
     evidence_root = result_path.parent.parent / "evidence"
     review_images = []
+    review_digest = ""
     if review:
         review_images = _screenshots(evidence_root / job["revision"])
+        review_digest = screenshot_digest(review_images)
         prompt += "\nAttached screenshots for this revision, in order: " + (
             ", ".join(path.name for path in review_images) or "none"
         )
@@ -366,7 +376,8 @@ def _agent(job, config, result_path):
         evidence = response.get("screenshot_evidence")
         if verdict == "approved" and (
                 evidence not in ("verified", "not_applicable")
-                or (evidence == "verified" and not review_images)):
+                or (evidence == "verified" and (not review_digest
+                                                  or review_digest != screenshot_digest(review_images)))):
             write_json(result_path, {"status": "blocked", "blocker": "screenshot_evidence_missing"})
             return
         safe = []
@@ -382,8 +393,11 @@ def _agent(job, config, result_path):
                 raise RuntimeError("unsafe_review_finding")
             safe.append({"file": path, "line": max(1, int(item.get("line", 1))), "detail": detail})
         write_json(Path(job["payload"]["findings_path"]), safe)
-        write_json(result_path, {"status": "completed", "revision": job["revision"],
-                                "reviewed_revision": job["revision"], "review_result": verdict})
+        result = {"status": "completed", "revision": job["revision"],
+                  "reviewed_revision": job["revision"], "review_result": verdict}
+        if verdict == "approved" and evidence == "verified":
+            result["review_evidence_digest"] = review_digest
+        write_json(result_path, result)
     else:
         paths = safe_changed_paths(job["worktree"])
         allowed = job["payload"].get("allowed_paths")
@@ -396,6 +410,8 @@ def _agent(job, config, result_path):
                         job["payload"].get("base_revision", "HEAD"), "HEAD").splitlines()
         verify_paths(job["worktree"], committed, allowed)
         revision = git(job["worktree"], "rev-parse", "HEAD")
+        if github_delivery_enabled(config):
+            revision = _delivery_revision(job, revision)
         screenshots = _screenshots(scratch)
         if screenshots:
             destination = evidence_root / revision

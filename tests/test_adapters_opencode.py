@@ -8,8 +8,10 @@ import shutil as shutil_module
 from pathlib import Path
 from unittest.mock import patch
 
-from factory.adapters import _agent, _extract_agent_json, _seatbelt_opencode_argv
-from factory.config import load
+from factory.adapters import _agent, _delivery_revision, _extract_agent_json, _seatbelt_opencode_argv
+from factory.config import git, load
+from factory.evidence import screenshot_digest
+from factory.worker import sanitize_result
 
 
 def run(repo, *args):
@@ -135,8 +137,45 @@ class OpenCodeImplementationTests(unittest.TestCase):
             capture = current / "scenario.png"
             capture.write_bytes(screenshot)
             _agent(self.job("reviewing"), self.config(), result)
-            self.assertEqual(json.loads(result.read_text())["review_result"], "approved")
+            receipt = sanitize_result(json.loads(result.read_text()))
+            self.assertEqual(receipt["review_result"], "approved")
+            self.assertEqual(receipt["review_evidence_digest"], screenshot_digest([capture]))
             self.assertIn(str(capture), agent.call_args.args[0])
+
+    def test_delivery_revision_preserves_tree_without_intermediate_attempts(self):
+        run(self.repo, "switch", "-c", "factory/test-task")
+        file = self.repo / "NOTES.md"
+        file.write_text("synthetic intermediate artifact")
+        run(self.repo, "commit", "-am", "intermediate")
+        intermediate = git(self.repo, "rev-parse", "HEAD")
+        file.write_text("final reviewed content")
+        run(self.repo, "commit", "-am", "final")
+        old_head = git(self.repo, "rev-parse", "HEAD")
+        final = _delivery_revision({**self.job(), "branch": "factory/test-task"}, old_head)
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-n", "1", "HEAD"), f"{final} {self.base}")
+        self.assertNotEqual(final, old_head)
+        self.assertEqual(git(self.repo, "rev-parse", f"{final}^{{tree}}"), git(self.repo, "rev-parse", f"{old_head}^{{tree}}"))
+        self.assertNotIn(intermediate, git(self.repo, "rev-list", "HEAD"))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_review_approval_cannot_attest_evidence_changed_during_review(self):
+        result = self.attempt / "result.json"
+        current = self.root / "evidence" / self.base
+        current.mkdir(parents=True)
+        capture = current / "scenario.png"
+        capture.write_bytes(b"\x89PNG\r\n\x1a\ninitial")
+
+        def mutate_capture(*_args, **_kwargs):
+            capture.write_bytes(b"\x89PNG\r\n\x1a\nreplaced")
+            return subprocess.CompletedProcess(
+                [], 0, stdout=completed_response(review_result="approved", screenshot_evidence="verified"),
+            )
+
+        with patch("factory.adapters.run_agent", side_effect=mutate_capture):
+            _agent(self.job("reviewing"), self.config(), result)
+        self.assertEqual(json.loads(result.read_text()), {
+            "status": "blocked", "blocker": "screenshot_evidence_missing",
+        })
 
     def test_legacy_probe_cannot_invoke_executable_or_claim_verification(self):
         canary = self.root / "called"
