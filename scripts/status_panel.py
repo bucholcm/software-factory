@@ -146,7 +146,12 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
         if progress.get("retry_in_seconds") is not None:
             lines += [f"  Retry in: {duration(progress['retry_in_seconds'])}"]
         lines += usage_lines(job.get('usage')) + ['']
-        if job.get("blocker"):
+        delivery = job.get("external_delivery")
+        if delivery:
+            lines += [f"  Delivered via PR {delivery['pr']} · {delivery['revision'][:12]}"]
+            if job.get("blocker"):
+                lines += ["  Previous blocker: " + job["blocker"]]
+        elif job.get("blocker"):
             lines += [tint("  Blocker: " + job["blocker"], "33"), ""]
         if progress.get("activity", "").startswith("orphaned_worker"):
             lines += [tint("  Wrapper is gone; its owned process group is still alive.", "33")]
