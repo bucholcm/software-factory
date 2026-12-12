@@ -291,6 +291,28 @@ def retire_repair(config_path, source_config_path, job_id, *, superseded_by=None
                     or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],
                                cwd=config["repo"]).returncode):
                 raise ValueError("superseding_revision_not_on_repair_base")
+        origin = job["payload"].get("origin")
+        candidates = report(source)["incidents"]
+        if origin is not None:
+            owned = any(origin == {"incident_signature": item["signature"], "project_key": item["project_key"]}
+                        and job["task_id"] == "factory-reliability-" + item["signature"][:24]
+                        for item in candidates)
+        elif job["stage"] == "ready" and superseded_by:
+            # Older manually enqueued repair jobs lack origin metadata.
+            # Accept a reviewed one only if the replacement history names it.
+            task = re.escape(job["task_id"])
+            owned = (job["tests_passed"] and job["review_result"] == "approved"
+                     and job["reviewed_revision"] == job["revision"]
+                     and bool(git(config["repo"], "log", "-1", "--format=%H", "--extended-regexp",
+                                  f"--grep=(^|[^[:alnum:]_.-]){task}([^[:alnum:]_.-]|$)",
+                                  f"{base}..{superseded_by}")))
+        else:
+            project_key = hashlib.sha256(source["state_dir"].encode()).hexdigest()[:16]
+            owned = any(item["project_key"] == project_key
+                        and job["task_id"] == "factory-reliability-" + item["signature"][:24]
+                        for item in candidates)
+        if not owned:
+            raise ValueError("repair_job_origin_mismatch")
         outcome = {**job["outcome"], "repair_retirement": {
             "prior_stage": job["stage"], "superseded_by": superseded_by,
         }}

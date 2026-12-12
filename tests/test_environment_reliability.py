@@ -517,6 +517,16 @@ class FeedbackTests(unittest.TestCase):
         path.write_text(bad_config.read_text())
         with self.assertRaisesRegex(ValueError, 'repair_project_binding_missing'):
             retire_repair(path, source_path, unrelated['id'])
+        second_app = self.root / 'second-application'
+        second_app.mkdir()
+        git(second_app, 'init')
+        second_config = self.root / 'second-source-config.json'
+        second_config.write_text(json.dumps({**config, 'repo': str(second_app),
+                                             'state_dir': str(self.root / 'second-state'),
+                                             'reliability_repair_config': str(bad_config),
+                                             'reliability_factory_repo': str(app)}))
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(bad_config, second_config, unrelated['id'])
         path.write_text(json.dumps(target))
         git(factory, 'commit', '--allow-empty', '-m', 'Synthetic replacement on the repair base')
         revision = git(factory, 'rev-parse', 'main')
@@ -534,10 +544,25 @@ class FeedbackTests(unittest.TestCase):
             dispatched = dispatch(config)
         self.assertEqual('repair_dispatched', dispatched['status'])
         self.assertNotEqual(job['id'], dispatched['job_id'])
-        failed = repair_store.update(dispatched['job_id'], stage='failed', outcome=self.failure)
+        failed = repair_store.get(dispatched['job_id'])
+        legacy_payload = {key: value for key, value in failed['payload'].items() if key != 'origin'}
+        failed = repair_store.update(failed['id'], stage='failed', outcome=self.failure, payload=legacy_payload)
         retired = retire_repair(path, source_path, failed['id'])
         self.assertEqual('failed', retired['outcome']['repair_retirement']['prior_stage'])
         self.assertEqual(self.failure['diagnostic'], retired['outcome']['diagnostic'])
+
+        manual = enqueue(target, 'legacy-reviewed-1', 'Synthetic legacy repair')
+        repair_store.update(manual['id'], stage='ready', tests_passed=True,
+                            revision=revision, reviewed_revision=revision, review_result='approved')
+        git(factory, 'commit', '--allow-empty', '-m', 'Unrelated revision')
+        unrelated_revision = git(factory, 'rev-parse', 'main')
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(path, source_path, manual['id'], superseded_by=unrelated_revision)
+        git(factory, 'commit', '--allow-empty', '-m', 'Deliver the repair (legacy-reviewed-1)')
+        replacement = git(factory, 'rev-parse', 'main')
+        self.assertEqual('retired', retire_repair(path, source_path, manual['id'],
+                                                 superseded_by=replacement)['stage'])
+
 
         target['repo'] = str(app)
         path.write_text(json.dumps(target))
