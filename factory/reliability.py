@@ -273,6 +273,8 @@ def retire_repair(config, job_id, *, superseded_by=None):
             base = job["payload"].get("base_revision", "")
             if (not re.fullmatch(r"[a-f0-9]{40}", superseded_by)
                     or not re.fullmatch(r"[a-f0-9]{40}", base) or superseded_by == base
+                    or command(["git", "cat-file", "-t", superseded_by],
+                               cwd=config["repo"]).stdout.strip() != "commit"
                     or command(["git", "merge-base", "--is-ancestor", base, superseded_by],
                                cwd=config["repo"]).returncode
                     or command(["git", "merge-base", "--is-ancestor", superseded_by, config["base_branch"]],

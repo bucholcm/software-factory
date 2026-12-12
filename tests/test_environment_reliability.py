@@ -499,6 +499,10 @@ class FeedbackTests(unittest.TestCase):
         revision = git(factory, 'rev-parse', 'main')
         with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
             retire_repair(target, job['id'], superseded_by=revision)
+        git(factory, 'tag', '-a', 'base-alias', '-m', 'Annotated original base', revision)
+        annotated_base = git(factory, 'rev-parse', 'base-alias')
+        with self.assertRaisesRegex(ValueError, 'superseding_revision_not_on_repair_base'):
+            retire_repair(target, job['id'], superseded_by=annotated_base)
         with self.assertRaisesRegex(ValueError, 'factory_repair_service_required'):
             retire_repair({**target, 'github_delivery': {'enabled': True}}, job['id'], superseded_by=revision)
         wrong_store = Store(self.root / 'application-state')
