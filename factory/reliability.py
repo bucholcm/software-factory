@@ -301,11 +301,15 @@ def retire_repair(config_path, source_config_path, job_id, *, superseded_by=None
             # Older manually enqueued repair jobs lack origin metadata.
             # Accept a reviewed one only if the replacement history names it.
             task = re.escape(job["task_id"])
-            owned = (job["tests_passed"] and job["review_result"] == "approved"
-                     and job["reviewed_revision"] == job["revision"]
-                     and bool(git(config["repo"], "log", "-1", "--format=%H", "--extended-regexp",
-                                  f"--grep=(^|[^[:alnum:]_.-]){task}([^[:alnum:]_.-]|$)",
-                                  f"{base}..{superseded_by}")))
+            reviewed = (job["tests_passed"] and job["review_result"] == "approved"
+                        and job["reviewed_revision"] == job["revision"] and job["revision"])
+            message = git(config["repo"], "show", "-s", "--format=%B", superseded_by)
+            owned = False
+            if reviewed and re.search(rf"(?<![\w.-]){task}(?![\w.-])", message):
+                reviewed_paths = set(git(config["repo"], "diff", "--name-only", base, job["revision"]).splitlines())
+                delivered_paths = set(git(config["repo"], "show", "--format=", "--name-only",
+                                          superseded_by).splitlines())
+                owned = bool(reviewed_paths) and reviewed_paths <= delivered_paths
         else:
             project_key = hashlib.sha256(source["state_dir"].encode()).hexdigest()[:16]
             owned = any(item["project_key"] == project_key

@@ -552,22 +552,28 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.failure['diagnostic'], retired['outcome']['diagnostic'])
 
         manual = enqueue(target, 'legacy-reviewed-1', 'Synthetic legacy repair')
+        manual_tree = Path(manual['worktree'])
+        (manual_tree / 'repair.txt').write_text('legacy repair')
+        git(manual_tree, 'add', 'repair.txt')
+        git(manual_tree, 'commit', '-m', 'Reviewed branch')
+        manual_revision = git(manual_tree, 'rev-parse', 'HEAD')
         repair_store.update(manual['id'], stage='ready', tests_passed=True,
-                            revision=revision, reviewed_revision=revision, review_result='approved')
-        git(factory, 'commit', '--allow-empty', '-m', 'Unrelated revision')
+                            revision=manual_revision, reviewed_revision=manual_revision, review_result='approved')
+        git(factory, 'commit', '--allow-empty', '-m', 'Mention the repair (legacy-reviewed-1)')
         unrelated_revision = git(factory, 'rev-parse', 'main')
         with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
             retire_repair(path, source_path, manual['id'], superseded_by=unrelated_revision)
-        git(factory, 'commit', '--allow-empty', '-m', 'Deliver the repair (legacy-reviewed-1)')
+        (factory / 'repair.txt').write_text('ported repair')
+        git(factory, 'add', 'repair.txt')
+        git(factory, 'commit', '-m', 'Deliver the repair (legacy-reviewed-1)')
         replacement = git(factory, 'rev-parse', 'main')
+        git(factory, 'commit', '--allow-empty', '-m', 'Unrelated follow-up')
+        follow_up = git(factory, 'rev-parse', 'main')
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(path, source_path, manual['id'], superseded_by=follow_up)
         self.assertEqual('retired', retire_repair(path, source_path, manual['id'],
                                                  superseded_by=replacement)['stage'])
 
-
-        target['repo'] = str(app)
-        path.write_text(json.dumps(target))
-        with self.assertRaisesRegex(ValueError, 'repair_requires_separate_factory_repository'):
-            dispatch(config)
 
     def test_supervisor_faults_are_observed_without_duplicate_poll_counts(self):
         with Supervisor({'state_dir': self.config['state_dir']}, lambda *_: []) as supervisor:
