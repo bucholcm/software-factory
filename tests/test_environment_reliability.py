@@ -571,9 +571,20 @@ class FeedbackTests(unittest.TestCase):
         follow_up = git(factory, 'rev-parse', 'main')
         with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
             retire_repair(path, source_path, manual['id'], superseded_by=follow_up)
+        git(factory, 'config', 'core.quotePath', 'false')
+        unrelated_name = 'repair.txt\u2028unrelated.txt'
+        (factory / unrelated_name).write_text('unrelated')
+        git(factory, 'add', '--', unrelated_name)
+        git(factory, 'commit', '-m', 'Follow-up mentioning legacy-reviewed-1')
+        with self.assertRaisesRegex(ValueError, 'repair_job_origin_mismatch'):
+            retire_repair(path, source_path, manual['id'], superseded_by=git(factory, 'rev-parse', 'main'))
         self.assertEqual('retired', retire_repair(path, source_path, manual['id'],
                                                  superseded_by=replacement)['stage'])
 
+        target['repo'] = str(app)
+        path.write_text(json.dumps(target))
+        with self.assertRaisesRegex(ValueError, 'repair_requires_separate_factory_repository'):
+            dispatch(config)
 
     def test_supervisor_faults_are_observed_without_duplicate_poll_counts(self):
         with Supervisor({'state_dir': self.config['state_dir']}, lambda *_: []) as supervisor:

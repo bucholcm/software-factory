@@ -306,10 +306,18 @@ def retire_repair(config_path, source_config_path, job_id, *, superseded_by=None
             message = git(config["repo"], "show", "-s", "--format=%B", superseded_by)
             owned = False
             if reviewed and re.search(rf"(?<![\w.-]){task}(?![\w.-])", message):
-                reviewed_paths = set(git(config["repo"], "diff", "--name-only", base, job["revision"]).splitlines())
-                delivered_paths = set(git(config["repo"], "show", "--format=", "--name-only",
-                                          superseded_by).splitlines())
-                owned = bool(reviewed_paths) and reviewed_paths <= delivered_paths
+                reviewed_paths = command(
+                    ["git", "diff", "--name-only", "-z", base, job["revision"]], cwd=config["repo"], text=False
+                )
+                delivered_paths = command(
+                    ["git", "diff-tree", "--no-commit-id", "--name-only", "-z", "-r", superseded_by],
+                    cwd=config["repo"], text=False
+                )
+                if reviewed_paths.returncode or delivered_paths.returncode:
+                    raise RuntimeError("git_operation_failed")
+                reviewed = set(reviewed_paths.stdout.split(b"\0")) - {b""}
+                delivered = set(delivered_paths.stdout.split(b"\0")) - {b""}
+                owned = bool(reviewed) and reviewed <= delivered
         else:
             project_key = hashlib.sha256(source["state_dir"].encode()).hexdigest()[:16]
             owned = any(item["project_key"] == project_key
