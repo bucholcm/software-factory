@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 
 
-STAGES = frozenset({"implementing", "testing", "reviewing", "fixing", "ready", "blocked", "failed", "integrated"})
+STAGES = frozenset({"implementing", "testing", "reviewing", "fixing", "ready", "blocked", "failed", "integrated", "retired"})
 FIELDS = frozenset({"stage", "resume_stage", "attempt", "fix_count", "next_run", "pid", "process_identity", "runtime_session_id", "branch", "worktree", "revision", "reviewed_revision", "review_result", "tests_passed", "blocker", "attempt_dir", "started_at", "updated_at", "outcome", "payload"})
 
 
@@ -114,7 +114,7 @@ class Store:
         with self.connect() as db:
             return [self._job(row) for row in db.execute("SELECT * FROM jobs ORDER BY created_at,id")]
 
-    def update(self, job_id: str, **fields) -> dict:
+    def update(self, job_id: str, *, expected_updated_at=None, **fields) -> dict:
         if not fields or set(fields) - FIELDS:
             raise ValueError("invalid_job_fields")
         if "stage" in fields and fields["stage"] not in STAGES:
@@ -126,8 +126,11 @@ class Store:
         assignments = ",".join(f"{name}=?" for name in fields)
         with self.connect() as db:
             # Identifiers are restricted by FIELDS above; every value is bound.
-            changed = db.execute(f"UPDATE jobs SET {assignments} WHERE id=?", (*fields.values(), job_id)).rowcount  # nosec B608
+            changed = db.execute(f"UPDATE jobs SET {assignments} WHERE id=? AND (? IS NULL OR updated_at=?)",  # nosec B608
+                                 (*fields.values(), job_id, expected_updated_at, expected_updated_at)).rowcount
             if not changed:
+                if expected_updated_at is not None:
+                    raise RuntimeError("job_changed")
                 raise KeyError("unknown_job")
         return self.get(job_id)
 
@@ -158,5 +161,5 @@ class Store:
                 raise ValueError("retest_revision_changed")
             stage = "testing"
             extra = {"tests_passed": False, "reviewed_revision": "", "review_result": ""}
-        return self.update(job_id, stage=stage, attempt=0, blocker="", next_run=0, pid=None,
+        return self.update(job_id, expected_updated_at=job["updated_at"], stage=stage, attempt=0, blocker="", next_run=0, pid=None,
                            process_identity="", attempt_dir="", started_at=0, **extra)
