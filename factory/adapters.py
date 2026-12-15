@@ -17,7 +17,7 @@ from .evidence import screenshots as _screenshots, screenshot_digest
 from .scope import verify_paths
 from .security import policy as security_policy, receipt_path
 from .environment import ExecutionFailure, prepare
-from .quota import BLOCKER as QUOTA_BLOCKER, provider_for
+from .quota import BLOCKER as QUOTA_BLOCKER, probe as quota_probe, provider_for, restart_time
 from .usage import Collector, opencode_session_model, run_agent
 
 
@@ -505,6 +505,12 @@ def main():
         result = {"status": "failed", "blocker": code}
         if isinstance(error, ExecutionFailure):
             result["diagnostic"] = error.diagnostic
+        if code == QUOTA_BLOCKER and (provider := provider_for(config, job)):
+            meters = quota_probe(config, provider)
+            sampled = time.time()
+            reset = restart_time(meters, sampled, sampled)
+            if reset is not None:
+                result["quota_resets_at"] = reset
         write_json(result_path, result)
 
 

@@ -170,7 +170,10 @@ class Supervisor:
         result = sanitize_result(result)
         from .reliability import observe
         if result.get("blocker") == QUOTA_BLOCKER and (provider := provider_for(self.config, job)):
-            reset = self.quota.reset_at(provider, time.time(), exhausted=True)
+            now = time.time()
+            reset = result.get("quota_resets_at", 0)
+            if not now < reset <= now + 62 * 24 * 60 * 60:
+                reset = self.quota.reset_at(provider, now, exhausted=True)
             self.store.defer_quota(job, provider, reset, QUOTA_BLOCKER)
             return
         if result["status"] != "completed":
