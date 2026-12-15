@@ -224,14 +224,14 @@ def quota_failure(event):
     ))
 
 
-def restart_time(meters, now, sampled):
+def restart_time(meters, now, sampled, *, include_elapsed=False):
     resets = []
     for meter in meters.values():
         reset = meter["resets_at"]
         near_limit = meter["five_hour"] and meter["used_percent"] >= RESERVE_PERCENT
         if reset is None and meter["limited"]:
             reset = sampled + FIVE_HOURS
-        if (meter["limited"] or near_limit) and reset is not None and reset > now:
+        if (meter["limited"] or near_limit) and reset is not None and (include_elapsed or reset > now):
             resets.append(reset)
     return max(resets, default=None)
 
@@ -277,7 +277,7 @@ class Monitor:
     def reported_reset(self, provider, reset, now):
         return any(meter["resets_at"] == reset for meter in self.meters(provider, now).values())
 
-    def reset_at(self, provider, now, *, exhausted=False):
+    def reset_at(self, provider, now, *, exhausted=False, include_elapsed=False):
         sampled = self.observed.get(provider, (now, {}))[0]
-        reset = restart_time(self.meters(provider, now), now, sampled)
+        reset = restart_time(self.meters(provider, now), now, sampled, include_elapsed=include_elapsed)
         return reset if reset is not None else now + FIVE_HOURS if exhausted else None

@@ -83,6 +83,22 @@ class QuotaTests(unittest.TestCase):
                     supervisor.tick()
                     self.assertEqual(supervisor.store.get(paused["id"])["next_run"], self.now + max(offset, 0))
 
+    def test_elapsed_meter_reset_replaces_estimate_and_releases_waiting_jobs(self):
+        with patch("factory.supervisor.time.time", return_value=self.now):
+            with self.supervisor() as supervisor:
+                supervisor.store.record_quota_cooldowns({"codex": (self.now + FIVE_HOURS, False)}, self.now)
+                job = supervisor.store.enqueue("waiting", self.root, "factory/waiting")
+                supervisor.store.update(job["id"], next_run=self.now + FIVE_HOURS, blocker=BLOCKER)
+                supervisor.quota.observed["codex"] = (self.now, codex_meters({"rateLimits": {
+                    "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": self.now - 60},
+                }}))
+                supervisor.tick()
+                self.assertEqual(self.started, [])
+                self.assertEqual(supervisor.store.get(job["id"])["next_run"], self.now)
+                self.assertEqual(supervisor.store.quota_cooldowns(self.now), {})
+                supervisor.tick()
+                self.assertEqual(self.started, [job["id"]])
+
     def test_interruption_preserves_worktree_and_restarts_without_spending_an_attempt(self):
         git_edit = self.root / "partial.py"
         git_edit.write_text("partial work")

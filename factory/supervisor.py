@@ -379,8 +379,8 @@ class Supervisor:
         cooldowns = self.store.quota_cooldowns(now) if providers else {}
         observed = {}
         for provider in providers:
-            reset = self.quota.reset_at(provider, now)
-            if reset is not None:
+            reset = self.quota.reset_at(provider, now, include_elapsed=True)
+            if reset is not None and (reset > now or provider in cooldowns):
                 authoritative = self.quota.reported_reset(provider, reset, now)
                 previous_reset, previous_authoritative = cooldowns.get(provider, (0, False))
                 if authoritative > previous_authoritative or (
@@ -390,6 +390,7 @@ class Supervisor:
         if observed:
             self.store.record_quota_cooldowns(observed, now)
             cooldowns.update(observed)
+            cooldowns = {provider: value for provider, value in cooldowns.items() if value[0] > now}
         for job in jobs:
             if job["stage"] not in ACTIVE_STAGES or job["attempt_dir"]:
                 continue
