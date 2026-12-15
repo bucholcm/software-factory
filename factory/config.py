@@ -96,6 +96,9 @@ def load(path):
         if not isinstance(assumption, dict) or set(assumption) != {'provider', 'model'}:
             raise ValueError('invalid_usage_price_assumptions')
         estimate_cost([], None, assumption)
+    go_key_file = config.get("opencode_go_usage_key_file")
+    if go_key_file is not None and (not isinstance(go_key_file, str) or not Path(go_key_file).expanduser().is_absolute()):
+        raise ValueError("invalid_opencode_go_usage_key_file")
     for field in ('codex_model', 'opencode_model', 'opencode_review_model'):
         value = config.get(field)
         if value is not None and (not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:+/-]{0,159}', value)

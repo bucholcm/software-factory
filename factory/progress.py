@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 
+from .quota import BLOCKER as QUOTA_BLOCKER
+
 
 ACTIVE = frozenset({"implementing", "testing", "reviewing", "fixing"})
 WORKING = frozenset({"working", "working_supervisor_unavailable", "orphaned_worker", "orphaned_worker_supervisor_unavailable"})
@@ -25,7 +27,7 @@ def project(job, snapshot, timeline, *, now, worker_alive=False, group_alive=Fal
         elif not healthy:
             activity = "supervisor_unavailable"
         elif next_run and next_run > now:
-            activity = "retry_wait"
+            activity = "quota_wait" if job.get("blocker") == QUOTA_BLOCKER else "retry_wait"
         elif job.get("attempt_dir"):
             activity = "reconciling"
         else:
@@ -64,7 +66,7 @@ def project(job, snapshot, timeline, *, now, worker_alive=False, group_alive=Fal
         "elapsed_seconds": max(0, int((end or now) - start)) if start else None,
         "elapsed_includes_waiting": True,
         "attempt_elapsed_seconds": max(0, int(now - attempt_start)) if attempt_start and process_alive else None,
-        "retry_in_seconds": max(0, math.ceil(next_run - now)) if activity == "retry_wait" else None,
+        "retry_in_seconds": max(0, math.ceil(next_run - now)) if activity in {"retry_wait", "quota_wait"} else None,
         "attempts_started": timeline.get("attempts_started", 0),
         "fix_cycles": job.get("fix_count", 0),
         "verified_steps": sum(item["state"] == "passed" for item in milestones),
@@ -90,7 +92,7 @@ def summary(jobs):
     activities = [job["progress"]["activity"] for job in jobs]
     working = sum(state in WORKING for state in activities)
     stalled = sum(state.startswith(("blocked", "failed")) for state in activities)
-    waiting = sum(state in {"queued", "retry_wait", "reconciling", "supervisor_unavailable", "awaiting_verification"} for state in activities)
+    waiting = sum(state in {"queued", "retry_wait", "quota_wait", "reconciling", "supervisor_unavailable", "awaiting_verification"} for state in activities)
     ready = activities.count("ready_for_delivery")
     state = "working" if working else "waiting" if waiting else "stalled" if stalled else "ready" if ready else "idle"
     return {"state": state, "working": working, "waiting": waiting, "stalled": stalled, "ready": ready}

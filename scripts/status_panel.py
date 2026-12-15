@@ -75,7 +75,9 @@ def combine(projects):
     heartbeats = [snapshot.get("updated_at") for _, snapshot in projects]
     value = {"status": "running" if healthy else "degraded", "ready": healthy,
              "phase": f"monitoring {len(projects)} services", "jobs": jobs,
-             "activity": summary(jobs), "projects": services}
+             "activity": summary(jobs), "projects": services,
+             "quota": {f"{name}/{provider}": quota for name, snapshot in projects
+                       for provider, quota in snapshot.get("quota", {}).items()}}
     if all(type(t) in {int, float} for t in heartbeats):
         value["updated_at"] = min(heartbeats)
     return value, " + ".join(name for name, _ in projects)
@@ -110,6 +112,10 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
     updated = snapshot.get("updated_at")
     if isinstance(updated, (int, float)):
         lines += [f"Heartbeat    {max(0, int(now - updated))}s ago", ""]
+    for provider, quota in snapshot.get("quota", {}).items():
+        windows = [f"{name} {meter['used_percent']:g}%" for name, meter in quota["windows"].items()]
+        details = ", ".join(windows) if windows else "meter unavailable"
+        lines += [f"Limit        {provider} · {details}"]
     all_jobs = snapshot.get("jobs", [])
     jobs = all_jobs if show_all else [job for job in all_jobs
         if job.get("progress", {}).get("activity") != "completed"
@@ -121,7 +127,7 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
         lines += ["No current jobs. Press a to show history." if all_jobs else "No jobs submitted. Ready for a project ticket."]
     def priority(job):
         activity = job.get("progress", {}).get("activity", "")
-        return (0 if activity.startswith(("working", "orphaned_worker")) else 1 if activity in {"queued", "retry_wait", "reconciling", "supervisor_unavailable"}
+        return (0 if activity.startswith(("working", "orphaned_worker")) else 1 if activity in {"queued", "retry_wait", "quota_wait", "reconciling", "supervisor_unavailable"}
                 else 2 if activity.startswith(("blocked", "failed")) else 3 if activity == "ready_for_delivery" else 4)
     for job in sorted(reversed(jobs), key=priority)[:limit]:
         progress = job.get("progress", {})
@@ -146,13 +152,14 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
             lines += [f"  [{progress['verified_steps']}/{progress['total_steps']} verified] {trail}",
                       f"  Fix cycles: {progress.get('fix_cycles', 0)} | Attempts started: {progress.get('attempts_started', 0)}"]
         if progress.get("retry_in_seconds") is not None:
-            lines += [f"  Retry in: {duration(progress['retry_in_seconds'])}"]
+            label = "Quota reset in" if progress.get("activity") == "quota_wait" else "Retry in"
+            lines += [f"  {label}: {duration(progress['retry_in_seconds'])}"]
         if job.get("review_evidence_digest"):
             lines += [f"  Verified evidence: jobs/{job['id']}/evidence/{job['reviewed_revision']}/"]
         lines += usage_lines(job.get('usage')) + ['']
         if delivery:
             lines += [f"  Delivered via PR {delivery['pr']} · {delivery['revision'][:12]}"]
-        elif job.get("blocker") and progress.get("activity") != "completed":
+        elif job.get("blocker") and progress.get("activity") not in {"completed", "quota_wait"}:
             lines += [tint("  Blocker: " + job["blocker"], "33"), ""]
         if progress.get("activity", "").startswith("orphaned_worker"):
             lines += [tint("  Wrapper is gone; its owned process group is still alive.", "33")]

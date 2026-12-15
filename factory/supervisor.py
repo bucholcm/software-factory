@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+from .quota import BLOCKER as QUOTA_BLOCKER, Monitor, provider_for
 from .store import Store
 from .worker import atomic_json, group_exists, process_identity, process_matches, sanitize_result
 
@@ -39,6 +40,7 @@ class Supervisor:
         self.max_active_jobs = min(2, max(1, int(config.get("max_active_jobs", 2))))
         self._stop = threading.Event()
         self._children = {}
+        self.quota = Monitor(self.config)
         self._repo_lock = None
         self._lock = open(self.store.state_dir / "supervisor.lock", "a+")
         os.chmod(self.store.state_dir / "supervisor.lock", 0o600)
@@ -84,6 +86,7 @@ class Supervisor:
 
     def close(self):
         self._stop.set()
+        self.quota.close()
         if self._repo_lock is not None and not self._repo_lock.closed:
             fcntl.flock(self._repo_lock, fcntl.LOCK_UN)
             self._repo_lock.close()
@@ -166,6 +169,10 @@ class Supervisor:
     def _finish(self, job, result):
         result = sanitize_result(result)
         from .reliability import observe
+        if result.get("blocker") == QUOTA_BLOCKER and (provider := provider_for(self.config, job)):
+            reset = self.quota.reset_at(provider, time.time(), exhausted=True)
+            self.store.defer_quota(job, provider, reset, QUOTA_BLOCKER)
+            return
         if result["status"] != "completed":
             observe(self.store, job, result)
             self.store.update(job["id"], outcome=result)
@@ -350,15 +357,41 @@ class Supervisor:
                 # A blocked watchdog/orphan still consumes capacity.
                 if process_matches(job["pid"], job["process_identity"]) or group_exists(job["pid"]):
                     active += 1
-        for job in self.store.jobs():
-            if active >= self.max_active_jobs:
-                break
-            if (job["stage"] in ACTIVE_STAGES and not job["attempt_dir"]
-                    and job["next_run"] <= time.time()):
+        jobs = self.store.jobs()
+        now = time.time()
+        providers = {provider for job in jobs if (provider := provider_for(self.config, job))}
+        if runtime := self.config.get("runtime"):
+            for stage in ("implementing", "reviewing"):
+                if provider := provider_for(self.config, {"runtime": runtime, "stage": stage}):
+                    providers.add(provider)
+        due = {}
+        for job in jobs:
+            if job["blocker"] == QUOTA_BLOCKER and 0 < job["next_run"] <= now:
+                provider = provider_for(self.config, job)
+                if provider:
+                    due[provider] = max(due.get(provider, 0), job["next_run"])
+        self.quota.update(providers, now, due)
+        cooldowns = self.store.quota_cooldowns(now) if providers else {}
+        for job in jobs:
+            if job["stage"] not in ACTIVE_STAGES or job["attempt_dir"] or job["next_run"] > now:
+                continue
+            provider = provider_for(self.config, job)
+            if provider:
+                reset = max(cooldowns.get(provider, 0), self.quota.reset_at(provider, now) or 0)
+                if reset > now:
+                    self.store.update(job["id"], blocker=QUOTA_BLOCKER, next_run=reset)
+                    self.store.event(job["id"], job["stage"], "quota_wait")
+                    continue
+                if self.quota.waiting_for_probe(provider, due.get(provider, 0)):
+                    continue
+            if active < self.max_active_jobs:
                 self._launch(job)
                 current = self.store.get(job["id"])
                 if current["attempt_dir"]:
                     active += 1
         jobs = self.store.jobs()
         return {"status": "running", "pid": os.getpid(), "active": active, "jobs": jobs,
+                "quota": {provider: {"windows": self.quota.meters(provider, now),
+                                      "paused_until": max(cooldowns.get(provider, 0), self.quota.reset_at(provider, now) or 0) or None}
+                          for provider in sorted(providers)},
                 "updated_at": time.time()}
