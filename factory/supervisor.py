@@ -391,11 +391,15 @@ class Supervisor:
             self.store.record_quota_cooldowns(observed, now)
             cooldowns.update(observed)
         for job in jobs:
-            if job["stage"] not in ACTIVE_STAGES or job["attempt_dir"] or job["next_run"] > now:
+            if job["stage"] not in ACTIVE_STAGES or job["attempt_dir"]:
                 continue
             provider = provider_for(self.config, job)
+            reset, _ = cooldowns.get(provider, (0, False))
+            if job["next_run"] > now:
+                if job["blocker"] == QUOTA_BLOCKER and job["next_run"] != reset:
+                    self.store.update(job["id"], next_run=max(reset, now))
+                continue
             if provider:
-                reset, _ = cooldowns.get(provider, (0, False))
                 if reset > now:
                     self.store.update(job["id"], blocker=QUOTA_BLOCKER, next_run=reset)
                     self.store.event(job["id"], job["stage"], "quota_wait")

@@ -73,11 +73,15 @@ class QuotaTests(unittest.TestCase):
                     job = supervisor.store.enqueue(f"due-{offset}", self.root, f"factory/due-{offset}")
                     job = supervisor.store.update(job["id"], attempt=1, attempt_dir=str(self.root / "attempt"))
                     supervisor.store.record_quota_cooldowns({"codex": (self.now + FIVE_HOURS, False)}, self.now)
+                    paused = supervisor.store.enqueue(f"queued-{offset}", self.root, f"factory/queued-{offset}")
+                    supervisor.store.update(paused["id"], blocker=BLOCKER, next_run=self.now + FIVE_HOURS)
                     supervisor._finish(job, {"status": "failed", "blocker": BLOCKER,
                                              "quota_resets_at": self.now + offset})
                     self.assertEqual(supervisor.store.get(job["id"])["next_run"], self.now + offset)
                     self.assertEqual(supervisor.store.quota_cooldowns(self.now),
                                      {"codex": (self.now + offset, True)} if offset > 0 else {})
+                    supervisor.tick()
+                    self.assertEqual(supervisor.store.get(paused["id"])["next_run"], self.now + max(offset, 0))
 
     def test_interruption_preserves_worktree_and_restarts_without_spending_an_attempt(self):
         git_edit = self.root / "partial.py"
