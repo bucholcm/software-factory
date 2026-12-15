@@ -1,13 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-15
 
-- Add optional `opencode_review_model` project configuration so OpenCode review
-  runs can request a different model than OpenCode implementation runs. Reviews
-  fall back to `opencode_model` when it is unset; Codex behavior is unchanged.
-
-- Reuse Beads incident tickets by verified ID or metadata, including after loss
-  of the local index. Block ticket creation if the tracker scan is incomplete.
+- Monitor Codex and OpenCode Go subscription windows. Let the current model
+  stage finish before pausing new work near the five-hour limit. Resume the
+  same stage after reset, with its worktree and verified results preserved.
+- Keep confirmed deliveries and retired attempts in panel history. Show work
+  awaiting delivery and quota reset countdowns in the current view.
+- Add an optional `opencode_review_model` so reviews and implementation can
+  request different OpenCode models. Reviews fall back to `opencode_model`.
+- Reuse Beads incidents by verified ID or metadata, including after index loss,
+  relabeling, and repeated duplicate remaps.
+- Allow operators to retire stopped repair attempts with recorded provenance
+  so the next repair can use the slot.
 
 ## 0.1.5 — 2026-12-12
 
