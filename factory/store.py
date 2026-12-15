@@ -142,12 +142,21 @@ class Store:
         with self.connect() as db:
             return dict(db.execute("SELECT provider,resets_at FROM quota_cooldowns WHERE resets_at>?", (now,)))
 
+    @staticmethod
+    def _record_quota(db, provider, resets_at):
+        db.execute("""INSERT INTO quota_cooldowns(provider,resets_at) VALUES(?,?)
+            ON CONFLICT(provider) DO UPDATE SET resets_at=max(resets_at,excluded.resets_at)""",
+                   (provider, resets_at))
+
+    def record_quota_cooldowns(self, resets):
+        with self.connect() as db:
+            for provider, resets_at in resets.items():
+                self._record_quota(db, provider, resets_at)
+
     def defer_quota(self, job, provider, resets_at, blocker):
         now = time.time()
         with self.connect() as db:
-            db.execute("""INSERT INTO quota_cooldowns(provider,resets_at) VALUES(?,?)
-                ON CONFLICT(provider) DO UPDATE SET resets_at=max(resets_at,excluded.resets_at)""",
-                       (provider, resets_at))
+            self._record_quota(db, provider, resets_at)
             reset = db.execute("SELECT resets_at FROM quota_cooldowns WHERE provider=?", (provider,)).fetchone()[0]
             updated = db.execute("""UPDATE jobs SET attempt=?,pid=NULL,process_identity='',attempt_dir='',
                 started_at=0,next_run=?,blocker=?,updated_at=? WHERE id=? AND attempt_dir=?""",

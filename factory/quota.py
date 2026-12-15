@@ -126,9 +126,9 @@ def _codex_probe(executable):
         child.stdout.close()
 
 
-def _go_cli_probe(executable):
+def _go_cli_probe(executable, cwd=None):
     response = subprocess.run([executable, "api", "get", "/api/experimental/usage/limits"],
-                              capture_output=True, timeout=8)
+                              cwd=cwd, capture_output=True, timeout=8)
     if response.returncode or len(response.stdout) > 65536:
         return {}
     envelope = json.loads(response.stdout)
@@ -181,7 +181,7 @@ def probe(config, provider):
             if os.environ.get("OPENCODE_GO_API_KEY") or config.get("opencode_go_usage_key_file"):
                 return _go_probe(config)
             if config.get("opencode_executable"):
-                return _go_cli_probe(config["opencode_executable"])
+                return _go_cli_probe(config["opencode_executable"], cwd=config.get("repo"))
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
         pass
     return {}
@@ -212,7 +212,7 @@ def quota_failure(event):
     if code in ("spend_limit_reached", "insufficient_quota", "billing_hard_limit_reached"):
         return False
     if (code == "usage_limit_reached"
-            or error.get("type") in ("usage_limit_reached", "GoUsageLimitError")
+            or error.get("type") in ("usage_limit_reached", "GoUsageLimitError", "provider.go-limit")
             or error.get("codexErrorInfo") == "usageLimitExceeded"):
         return True
     message = error.get("message") or data.get("message")

@@ -41,7 +41,7 @@ data and partial costs remain visible; see the [usage and cost guide](usage-and-
 Use `$factory usage [ID]` or `/factory usage [ID]` for the read-only report.
 Repeat `--config` to show an application factory and its repair supervisor in
 one view. Active work is shown first, followed by waiting or blocked jobs; the
-panel hides completed and delivery-ready jobs by default and shows up to four
+panel hides completed jobs by default and shows up to four
 other jobs; `a` shows the full history. JSON status includes the full history.
 
 When a task is delivered through a separately merged GitHub PR, close its Bead

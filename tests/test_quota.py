@@ -4,6 +4,7 @@ import unittest
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
+from factory.worker import sanitize_result
 from factory.quota import BLOCKER, FIVE_HOURS, _go_cli_probe, codex_meters, go_meters, quota_failure
 from factory.supervisor import Supervisor
 
@@ -39,6 +40,31 @@ class QuotaTests(unittest.TestCase):
                                  ("reviewing", BLOCKER, self.now + 300))
                 self.assertTrue(paused["tests_passed"])
                 self.assertEqual(paused["revision"], "a" * 40)
+
+    def test_meter_pause_applies_to_new_jobs_after_restart_with_no_probe(self):
+        with patch("factory.supervisor.time.time", return_value=self.now):
+            with self.supervisor() as supervisor:
+                supervisor.store.enqueue("first", self.root, "factory/first")
+                supervisor.quota.observed["codex"] = (self.now, codex_meters({"rateLimits": {
+                    "primary": {"usedPercent": 92, "windowDurationMins": 300, "resetsAt": self.now + 180},
+                }}))
+                supervisor.tick()
+        with patch("factory.supervisor.time.time", return_value=self.now + 10):
+            with self.supervisor() as supervisor:
+                new = supervisor.store.enqueue("new", self.root, "factory/new")
+                supervisor.tick()
+                self.assertEqual(self.started, [])
+                self.assertEqual(supervisor.store.get(new["id"])["next_run"], self.now + 180)
+                self.assertEqual(supervisor.store.get(new["id"])["attempt"], 0)
+
+    def test_worker_reported_reset_survives_cold_reconciliation(self):
+        with patch("factory.supervisor.time.time", return_value=self.now):
+            with self.supervisor() as supervisor:
+                job = supervisor.store.enqueue("cold", self.root, "factory/cold")
+                job = supervisor.store.update(job["id"], attempt=1, attempt_dir=str(self.root / "attempt"))
+                result = sanitize_result({"status": "failed", "blocker": BLOCKER, "quota_resets_at": self.now + 120})
+                supervisor._finish(job, result)
+                self.assertEqual(supervisor.store.get(job["id"])["next_run"], self.now + 120)
 
     def test_interruption_preserves_worktree_and_restarts_without_spending_an_attempt(self):
         git_edit = self.root / "partial.py"
