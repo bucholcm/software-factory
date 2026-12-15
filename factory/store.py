@@ -51,7 +51,8 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS quota_cooldowns (
                     provider TEXT PRIMARY KEY,
-                    resets_at REAL NOT NULL
+                    resets_at REAL NOT NULL,
+                    authoritative INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS reliability_incidents (
                     signature TEXT PRIMARY KEY, stage TEXT NOT NULL,
@@ -71,6 +72,10 @@ class Store:
                     PRIMARY KEY(signature, job_id)
                 );
             """)
+            if not any(row["name"] == "authoritative" for row in db.execute("PRAGMA table_info(quota_cooldowns)")):
+                db.execute("BEGIN IMMEDIATE")
+                if not any(row["name"] == "authoritative" for row in db.execute("PRAGMA table_info(quota_cooldowns)")):
+                    db.execute("ALTER TABLE quota_cooldowns ADD COLUMN authoritative INTEGER NOT NULL DEFAULT 0")
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -140,23 +145,27 @@ class Store:
 
     def quota_cooldowns(self, now):
         with self.connect() as db:
-            return dict(db.execute("SELECT provider,resets_at FROM quota_cooldowns WHERE resets_at>?", (now,)))
+            rows = db.execute("SELECT provider,resets_at,authoritative FROM quota_cooldowns WHERE resets_at>?", (now,))
+            return {row["provider"]: (row["resets_at"], bool(row["authoritative"])) for row in rows}
 
     @staticmethod
-    def _record_quota(db, provider, resets_at):
-        db.execute("""INSERT INTO quota_cooldowns(provider,resets_at) VALUES(?,?)
-            ON CONFLICT(provider) DO UPDATE SET resets_at=max(resets_at,excluded.resets_at)""",
-                   (provider, resets_at))
+    def _record_quota(db, provider, resets_at, authoritative, now):
+        db.execute("""INSERT INTO quota_cooldowns(provider,resets_at,authoritative) VALUES(?,?,?)
+            ON CONFLICT(provider) DO UPDATE SET resets_at=excluded.resets_at,authoritative=excluded.authoritative
+            WHERE quota_cooldowns.resets_at<=?
+                OR excluded.authoritative>quota_cooldowns.authoritative
+                OR (excluded.authoritative=quota_cooldowns.authoritative AND excluded.resets_at>quota_cooldowns.resets_at)""",
+                   (provider, resets_at, authoritative, now))
 
-    def record_quota_cooldowns(self, resets):
+    def record_quota_cooldowns(self, resets, now):
         with self.connect() as db:
-            for provider, resets_at in resets.items():
-                self._record_quota(db, provider, resets_at)
+            for provider, (resets_at, authoritative) in resets.items():
+                self._record_quota(db, provider, resets_at, authoritative, now)
 
-    def defer_quota(self, job, provider, resets_at, blocker):
+    def defer_quota(self, job, provider, resets_at, authoritative, blocker):
         now = time.time()
         with self.connect() as db:
-            self._record_quota(db, provider, resets_at)
+            self._record_quota(db, provider, resets_at, authoritative, now)
             reset = db.execute("SELECT resets_at FROM quota_cooldowns WHERE provider=?", (provider,)).fetchone()[0]
             updated = db.execute("""UPDATE jobs SET attempt=?,pid=NULL,process_identity='',attempt_dir='',
                 started_at=0,next_run=?,blocker=?,updated_at=? WHERE id=? AND attempt_dir=?""",

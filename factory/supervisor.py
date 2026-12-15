@@ -172,9 +172,11 @@ class Supervisor:
         if result.get("blocker") == QUOTA_BLOCKER and (provider := provider_for(self.config, job)):
             now = time.time()
             reset = result.get("quota_resets_at", 0)
-            if not now < reset <= now + 62 * 24 * 60 * 60:
+            authoritative = 0 < reset <= now + 62 * 24 * 60 * 60
+            if not authoritative:
                 reset = self.quota.reset_at(provider, now, exhausted=True)
-            self.store.defer_quota(job, provider, reset, QUOTA_BLOCKER)
+                authoritative = self.quota.reported_reset(provider, reset, now)
+            self.store.defer_quota(job, provider, reset, authoritative, QUOTA_BLOCKER)
             return
         if result["status"] != "completed":
             observe(self.store, job, result)
@@ -375,17 +377,25 @@ class Supervisor:
                     due[provider] = max(due.get(provider, 0), job["next_run"])
         self.quota.update(providers, now, due)
         cooldowns = self.store.quota_cooldowns(now) if providers else {}
-        observed = {provider: reset for provider in providers
-                    if (reset := self.quota.reset_at(provider, now)) and reset > cooldowns.get(provider, 0)}
+        observed = {}
+        for provider in providers:
+            reset = self.quota.reset_at(provider, now)
+            if reset is not None:
+                authoritative = self.quota.reported_reset(provider, reset, now)
+                previous_reset, previous_authoritative = cooldowns.get(provider, (0, False))
+                if authoritative > previous_authoritative or (
+                    authoritative == previous_authoritative and reset > previous_reset
+                ):
+                    observed[provider] = (reset, authoritative)
         if observed:
-            self.store.record_quota_cooldowns(observed)
+            self.store.record_quota_cooldowns(observed, now)
             cooldowns.update(observed)
         for job in jobs:
             if job["stage"] not in ACTIVE_STAGES or job["attempt_dir"] or job["next_run"] > now:
                 continue
             provider = provider_for(self.config, job)
             if provider:
-                reset = cooldowns.get(provider, 0)
+                reset, _ = cooldowns.get(provider, (0, False))
                 if reset > now:
                     self.store.update(job["id"], blocker=QUOTA_BLOCKER, next_run=reset)
                     self.store.event(job["id"], job["stage"], "quota_wait")
@@ -400,6 +410,6 @@ class Supervisor:
         jobs = self.store.jobs()
         return {"status": "running", "pid": os.getpid(), "active": active, "jobs": jobs,
                 "quota": {provider: {"windows": self.quota.meters(provider, now),
-                                      "paused_until": cooldowns.get(provider)}
+                                      "paused_until": cooldowns.get(provider, (None, False))[0]}
                           for provider in sorted(providers)},
                 "updated_at": time.time()}

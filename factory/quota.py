@@ -274,6 +274,9 @@ class Monitor:
         sampled, meters = self.observed.get(provider, (0, {}))
         return meters if now - sampled <= 2 * POLL_SECONDS else {}
 
+    def reported_reset(self, provider, reset, now):
+        return any(meter["resets_at"] == reset for meter in self.meters(provider, now).values())
+
     def reset_at(self, provider, now, *, exhausted=False):
         sampled = self.observed.get(provider, (now, {}))[0]
         reset = restart_time(self.meters(provider, now), now, sampled)
