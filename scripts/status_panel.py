@@ -112,7 +112,7 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
         lines += [f"Heartbeat    {max(0, int(now - updated))}s ago", ""]
     all_jobs = snapshot.get("jobs", [])
     jobs = all_jobs if show_all else [job for job in all_jobs
-        if job.get("progress", {}).get("activity") not in {"completed", "ready_for_delivery"}
+        if job.get("progress", {}).get("activity") != "completed"
         or job.get("progress", {}).get("worker_alive")
         or job.get("progress", {}).get("owned_group_alive")]
     limit = len(jobs) if show_all else 4
@@ -133,7 +133,9 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
                 review_label = "stale"
             elif job["review_result"] == "changes_requested":
                 review_label = "changes requested"
-        lines += [f"{job['task_id']}  ·  {job['stage']}",
+        delivery = job.get("external_delivery")
+        stage = "delivered" if delivery else job["stage"]
+        lines += [f"{job['task_id']}  ·  {stage}",
                   f"  {job.get('project', project)} · {progress.get('activity', 'activity unknown')} · {job.get('runtime', 'unknown')} · attempt {job.get('attempt', 0)}",
                   f"  Attempt: {duration(progress.get('attempt_elapsed_seconds'))} | Total incl. waits: {duration(progress.get('elapsed_seconds'))}",
                   f"  Tests: {tests_label}  |  Review: {review_label}"]
@@ -148,12 +150,9 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
         if job.get("review_evidence_digest"):
             lines += [f"  Verified evidence: jobs/{job['id']}/evidence/{job['reviewed_revision']}/"]
         lines += usage_lines(job.get('usage')) + ['']
-        delivery = job.get("external_delivery")
         if delivery:
             lines += [f"  Delivered via PR {delivery['pr']} · {delivery['revision'][:12]}"]
-            if job.get("blocker"):
-                lines += ["  Previous blocker: " + job["blocker"]]
-        elif job.get("blocker"):
+        elif job.get("blocker") and progress.get("activity") != "completed":
             lines += [tint("  Blocker: " + job["blocker"], "33"), ""]
         if progress.get("activity", "").startswith("orphaned_worker"):
             lines += [tint("  Wrapper is gone; its owned process group is still alive.", "33")]

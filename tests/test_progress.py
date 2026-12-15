@@ -167,6 +167,20 @@ class ProgressTests(unittest.TestCase):
     def test_single_service_combine_preserves_existing_view(self):
         self.assertEqual((self.health, 'demo'), combine([('demo', self.health)]))
 
+    def test_panel_shows_ready_work_and_hides_retired_blockers(self):
+        ready = {**self.job, 'task_id': 'awaiting-delivery', 'stage': 'ready',
+                 'progress': {**self.value(live=False), 'activity': 'ready_for_delivery'}}
+        retired = {**ready, 'task_id': 'old-attempt', 'stage': 'retired', 'blocker': 'agent_process_failed',
+                   'progress': {**ready['progress'], 'activity': 'completed'}}
+        jobs = [retired, ready]
+        snapshot = {**self.health, 'jobs': jobs, 'activity': summary(jobs)}
+        current = render(snapshot, 'demo')
+        self.assertIn('awaiting-delivery', current)
+        self.assertNotIn('old-attempt', current)
+        history = render(snapshot, 'demo', show_all=True)
+        self.assertIn('old-attempt  ·  retired', history)
+        self.assertNotIn('agent_process_failed', history)
+
     def test_panel_prioritizes_active_jobs_over_old_completed_history(self):
         active = {**self.job, 'progress': self.value()}
         jobs = [active] + [dict(active, task_id='old-'+str(n), stage='integrated',

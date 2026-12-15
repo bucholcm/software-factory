@@ -62,7 +62,9 @@ class ExternalDeliveryTests(unittest.TestCase):
         self.assertNotIn("task-42", render(value, "project"))
         history = render(value, "project", show_all=True)
         self.assertIn("Delivered via PR", history)
-        self.assertIn("Previous blocker: review_fix_limit", history)
+        self.assertIn("task-42  ·  delivered", history)
+        self.assertNotIn("review_fix_limit", history)
+        self.assertNotIn("task-42  ·  blocked", history)
 
     def test_only_exact_verified_delivery_is_eligible(self):
         baseline = self.issue["metadata"].copy()
