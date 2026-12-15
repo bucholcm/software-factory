@@ -49,6 +49,11 @@ class Store:
                     job_id TEXT NOT NULL, stage TEXT NOT NULL,
                     code TEXT NOT NULL, created_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS quota_cooldowns (
+                    provider TEXT PRIMARY KEY,
+                    resets_at REAL NOT NULL,
+                    authoritative INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS reliability_incidents (
                     signature TEXT PRIMARY KEY, stage TEXT NOT NULL,
                     blocker TEXT NOT NULL, diagnostic TEXT NOT NULL,
@@ -67,6 +72,10 @@ class Store:
                     PRIMARY KEY(signature, job_id)
                 );
             """)
+            if not any(row["name"] == "authoritative" for row in db.execute("PRAGMA table_info(quota_cooldowns)")):
+                db.execute("BEGIN IMMEDIATE")
+                if not any(row["name"] == "authoritative" for row in db.execute("PRAGMA table_info(quota_cooldowns)")):
+                    db.execute("ALTER TABLE quota_cooldowns ADD COLUMN authoritative INTEGER NOT NULL DEFAULT 0")
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -133,6 +142,39 @@ class Store:
                     raise RuntimeError("job_changed")
                 raise KeyError("unknown_job")
         return self.get(job_id)
+
+    def quota_cooldowns(self, now):
+        with self.connect() as db:
+            rows = db.execute("SELECT provider,resets_at,authoritative FROM quota_cooldowns WHERE resets_at>?", (now,))
+            return {row["provider"]: (row["resets_at"], bool(row["authoritative"])) for row in rows}
+
+    @staticmethod
+    def _record_quota(db, provider, resets_at, authoritative, now):
+        db.execute("""INSERT INTO quota_cooldowns(provider,resets_at,authoritative) VALUES(?,?,?)
+            ON CONFLICT(provider) DO UPDATE SET resets_at=excluded.resets_at,authoritative=excluded.authoritative
+            WHERE quota_cooldowns.resets_at<=?
+                OR excluded.authoritative>quota_cooldowns.authoritative
+                OR (excluded.authoritative=quota_cooldowns.authoritative AND excluded.resets_at>quota_cooldowns.resets_at)""",
+                   (provider, resets_at, authoritative, now))
+
+    def record_quota_cooldowns(self, resets, now):
+        with self.connect() as db:
+            for provider, (resets_at, authoritative) in resets.items():
+                self._record_quota(db, provider, resets_at, authoritative, now)
+
+    def defer_quota(self, job, provider, resets_at, authoritative, blocker):
+        now = time.time()
+        with self.connect() as db:
+            self._record_quota(db, provider, resets_at, authoritative, now)
+            reset = db.execute("SELECT resets_at FROM quota_cooldowns WHERE provider=?", (provider,)).fetchone()[0]
+            updated = db.execute("""UPDATE jobs SET attempt=?,pid=NULL,process_identity='',attempt_dir='',
+                started_at=0,next_run=?,blocker=?,updated_at=? WHERE id=? AND attempt_dir=?""",
+                (max(0, job["attempt"] - 1), reset, blocker, now,
+                 job["id"], job["attempt_dir"]))
+            if not updated.rowcount:
+                raise RuntimeError("job_changed")
+            db.execute("INSERT INTO events(job_id,stage,code,created_at) VALUES(?,?,'quota_wait',?)",
+                       (job["id"], job["stage"], now))
 
     def event(self, job_id: str, stage: str, code: str):
         # These are internal event codes, never arbitrary agent or shell output.

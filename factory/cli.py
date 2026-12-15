@@ -19,6 +19,7 @@ from .config import command, git, github_delivery_enabled, load, write_json
 from .external_delivery import verified_deliveries
 from .integration import integrate_ready
 from .recovery import code_checkpoint, restore_code_into
+from .quota import BLOCKER as QUOTA_BLOCKER
 from .store import Store
 from .supervisor import Supervisor
 from .worker import group_exists, process_identity, process_matches
@@ -43,6 +44,7 @@ def public_jobs(jobs):
                                 else "enable_code_integration_or_keep_branch" if value["blocker"] == "integration_policy_gate"
                                 else "provide_screenshot_evidence_then_resume" if value["blocker"] == "screenshot_evidence_missing"
                                 else "repair_project_environment_then_resume" if value["blocker"].startswith("environment_")
+                                else "await_quota_reset" if value["blocker"] == QUOTA_BLOCKER
                                 else "await_runtime_recovery" if value["blocker"]
                                 else "await_task" if value["stage"] == "integrated" else value["stage"])
     return values

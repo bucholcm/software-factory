@@ -89,6 +89,18 @@ class OpenCodeImplementationTests(unittest.TestCase):
         self.assertIn("--model", agent.call_args.args[0])
         self.assertIn("provider/model", agent.call_args.args[0])
 
+    def test_native_go_limit_is_a_quota_pause_even_when_cli_exits_zero(self):
+        def fake_run(*args, **kwargs):
+            kwargs["collector"].consume({"type": "error", "error": {
+                "type": "provider.go-limit", "message": "OpenCode Go weekly usage limit reached."
+            }})
+            return subprocess.CompletedProcess([], 0, stdout="")
+
+        with patch("factory.adapters.run_agent", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "^provider_quota_wait$"):
+                _agent(self.job("reviewing"), self.config(opencode_model="opencode-go/deepseek-v4.1-flash"),
+                       self.attempt / "result.json")
+
     def test_changes_requested_without_actionable_findings_preserves_previous_review(self):
         result = self.attempt / "result.json"
         findings_path = self.attempt / "findings.json"

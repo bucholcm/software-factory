@@ -17,6 +17,7 @@ from .evidence import screenshots as _screenshots, screenshot_digest
 from .scope import verify_paths
 from .security import policy as security_policy, receipt_path
 from .environment import ExecutionFailure, prepare
+from .quota import BLOCKER as QUOTA_BLOCKER, probe as quota_probe, provider_for, restart_time
 from .usage import Collector, opencode_session_model, run_agent
 
 
@@ -110,6 +111,9 @@ def _prompt(job):
         "Task: " + job["task_id"], "Requirements: " + job["payload"].get("requirements", ""),
         "Acceptance: " + job["payload"].get("acceptance", ""),
     ]
+    if job.get("blocker") == QUOTA_BLOCKER and not review:
+        lines += ["A previous attempt paused because the provider quota was reached.",
+                  "Inspect git status and the existing worktree changes. Continue that work and verify the whole change."]
     if job["payload"].get("allowed_paths"):
         lines += ["You may change only these files: " + ", ".join(job["payload"]["allowed_paths"])]
     if review:
@@ -257,6 +261,11 @@ def _agent(job, config, result_path):
     if runtime == "opencode" and not review and config.get("opencode_sandbox") != "seatbelt":
         raise RuntimeError("opencode_implementation_sandbox_unconfigured")
     requested_model = _requested_model(config, runtime, review)
+
+    def check_quota(collector):
+        if collector.quota_exhausted and provider_for(config, job):
+            raise ExecutionFailure(QUOTA_BLOCKER, phase="agent")
+
     raw_path = result_path.parent / "native-result.json"
     schema_path = result_path.parent / "schema.json"
     write_json(schema_path, SCHEMA)
@@ -309,8 +318,10 @@ def _agent(job, config, result_path):
             run = run_agent(argv, cwd=job["worktree"], prompt=prompt, env=env, collector=collector,
                             timeout=config.get("agent_timeout_seconds", 900))
             if run.returncode:
+                check_quota(collector)
                 raise ExecutionFailure("agent_process_failed", phase="agent", exit_code=run.returncode)
             if not raw_path.exists():
+                check_quota(collector)
                 raise ExecutionFailure("agent_result_missing", phase="agent")
             if raw_path.stat().st_size > 65536:
                 raise ExecutionFailure("agent_result_invalid", phase="agent")
@@ -321,6 +332,7 @@ def _agent(job, config, result_path):
         except FileNotFoundError:
             raise ExecutionFailure("agent_executable_missing", phase="agent") from None
         except subprocess.TimeoutExpired:
+            check_quota(collector)
             raise ExecutionFailure("agent_timeout", phase="agent") from None
         finally:
             raw_path.unlink(missing_ok=True)
@@ -351,13 +363,16 @@ def _agent(job, config, result_path):
         except FileNotFoundError:
             raise ExecutionFailure("agent_executable_missing", phase="agent") from None
         except subprocess.TimeoutExpired:
+            check_quota(collector)
             raise ExecutionFailure("agent_timeout", phase="agent") from None
         opencode_session_model(collector, config['opencode_executable'], job['worktree'], env)
         if run.returncode:
+            check_quota(collector)
             raise ExecutionFailure("agent_process_failed", phase="agent", exit_code=run.returncode)
         try:
             response = _extract_agent_json(run.stdout)
         except ValueError:
+            check_quota(collector)
             raise ExecutionFailure("agent_result_invalid", phase="agent") from None
     if not isinstance(response, dict) or response.get("status") not in {"completed", "blocked", "failed"}:
         raise RuntimeError("invalid_agent_result")
@@ -490,6 +505,12 @@ def main():
         result = {"status": "failed", "blocker": code}
         if isinstance(error, ExecutionFailure):
             result["diagnostic"] = error.diagnostic
+        if code == QUOTA_BLOCKER and (provider := provider_for(config, job)):
+            meters = quota_probe(config, provider)
+            sampled = time.time()
+            reset = restart_time(meters, sampled, sampled)
+            if reset is not None:
+                result["quota_resets_at"] = reset
         write_json(result_path, result)
 
 

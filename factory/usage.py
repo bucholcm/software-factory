@@ -71,6 +71,7 @@ class Collector:
         self.assumption = {key: assumption[key] for key in ('provider', 'model')} if assumption is not None else None
         self.response = bytearray()
         self.response_overflow = False
+        self.quota_exhausted = False
         self.flush()
 
     def snapshot(self):
@@ -157,6 +158,9 @@ class Collector:
                 self.invalid_events += 1
                 return
             kind = event.get('type')
+            if kind in ('error', 'turn.failed'):
+                from .quota import quota_failure
+                self.quota_exhausted |= quota_failure(event)
             if self.runtime == 'codex':
                 if kind == 'thread.started':
                     session = identifier(event.get('thread_id'))

@@ -112,6 +112,9 @@ def sanitize_result(value) -> dict:
     if result["status"] != "completed":
         blocker = value.get("blocker", "agent_blocked" if result["status"] == "blocked" else "agent_failed")
         result["blocker"] = blocker if isinstance(blocker, str) and CODE.fullmatch(blocker) else "agent_result_redacted"
+        reset = value.get("quota_resets_at")
+        if result["blocker"] == "provider_quota_wait" and type(reset) in (float, int) and 0 < reset < 10**12:
+            result["quota_resets_at"] = reset
     return result
 
 

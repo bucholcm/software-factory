@@ -79,6 +79,32 @@ the steps to reproduce, and the expected result so the check can be repeated.
 Independent review checks that the regression covers the reported failure and
 will run again. Missing or ineffective coverage is grounds to request changes.
 
+### Subscription limits
+
+The supervisor reads Codex account limits through its authenticated App Server.
+For models configured as `opencode-go/…`, it reads the Go subscription meters
+using the signed-in OpenCode CLI. On installations using a Go key directly, set
+`OPENCODE_GO_API_KEY` in the supervisor environment or set
+`opencode_go_usage_key_file` to an absolute path to a private, owner-only file
+containing the Go key. The key stays out of worker requests and status.
+The meter endpoints and schemas are documented by
+[Codex](https://developers.openai.com/codex/app-server) and
+[OpenCode Go](https://opencode.ai/docs/console/go).
+
+At 90% usage of the five-hour window, the supervisor lets the current model
+stage finish and waits to start another stage on that provider. An exhausted
+weekly or monthly meter can require a longer wait. Local test gates can
+continue while the model provider is paused. Status shows the provider meters
+and the waiting job's next run time.
+
+If a runtime reports subscription exhaustion mid-stage, the same job pauses
+with its branch, worktree edits, verified revision and previous gate results.
+The quota interruption does not consume an attempt. The supervisor resumes
+the interrupted stage at the provider's reset time, or after five hours if it
+has no reset timestamp. The paused job and provider cooldown survive a
+supervisor restart. A missing meter is reported as unavailable. Ordinary
+transient errors continue to use the normal retry policy.
+
 ### Incident tracking
 
 Every failed adapter attempt records an incident in the private execution
