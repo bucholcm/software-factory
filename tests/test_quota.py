@@ -1,9 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
-from factory.quota import BLOCKER, FIVE_HOURS, codex_meters, go_meters, quota_failure
+from factory.quota import BLOCKER, FIVE_HOURS, _go_cli_probe, codex_meters, go_meters, quota_failure
 from factory.supervisor import Supervisor
 
 
@@ -65,6 +66,14 @@ class QuotaTests(unittest.TestCase):
                 self.assertEqual(self.started, [job["id"], other["id"]])
                 self.assertEqual(supervisor.store.get(job["id"])["worktree"], str(self.root.resolve()))
         self.assertEqual(git_edit.read_text(), "partial work")
+
+    def test_uses_signed_in_opencode_go_meter_and_decodes_nested_error(self):
+        payload = b'{"data":{"go":{"rolling":{"percent":95,"limited":false,"resetsAt":1800000030000}}}}'
+        with patch("factory.quota.subprocess.run", return_value=CompletedProcess([], 0, stdout=payload)):
+            self.assertEqual(_go_cli_probe("opencode")["rolling"]["resets_at"], self.now + 30)
+        self.assertTrue(quota_failure({"type": "error", "error": {"data": {
+            "responseBody": '{"error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}'
+        }}}))
 
     def test_parses_longer_go_limit_and_only_recognizes_native_subscription_errors(self):
         self.assertEqual(go_meters({"usage": {"weekly": {

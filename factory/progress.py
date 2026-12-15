@@ -24,10 +24,12 @@ def project(job, snapshot, timeline, *, now, worker_alive=False, group_alive=Fal
             activity = "working" if healthy else "working_supervisor_unavailable"
         elif group_alive:
             activity = "orphaned_worker" if healthy else "orphaned_worker_supervisor_unavailable"
+        elif next_run and next_run > now and job.get("blocker") == QUOTA_BLOCKER:
+            activity = "quota_wait"
         elif not healthy:
             activity = "supervisor_unavailable"
         elif next_run and next_run > now:
-            activity = "quota_wait" if job.get("blocker") == QUOTA_BLOCKER else "retry_wait"
+            activity = "retry_wait"
         elif job.get("attempt_dir"):
             activity = "reconciling"
         else:

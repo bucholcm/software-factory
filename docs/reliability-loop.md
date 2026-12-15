@@ -82,10 +82,11 @@ will run again. Missing or ineffective coverage is grounds to request changes.
 ### Subscription limits
 
 The supervisor reads Codex account limits through its authenticated App Server.
-For models configured as `opencode-go/…`, it can also read the OpenCode Go
-subscription meters. Set `OPENCODE_GO_API_KEY` in the supervisor environment or
-set `opencode_go_usage_key_file` to an absolute path to a private, owner-only
-file containing the Go key. The key stays out of worker requests and status.
+For models configured as `opencode-go/…`, it reads the Go subscription meters
+using the signed-in OpenCode CLI. On installations using a Go key directly, set
+`OPENCODE_GO_API_KEY` in the supervisor environment or set
+`opencode_go_usage_key_file` to an absolute path to a private, owner-only file
+containing the Go key. The key stays out of worker requests and status.
 The meter endpoints and schemas are documented by
 [Codex](https://developers.openai.com/codex/app-server) and
 [OpenCode Go](https://opencode.ai/docs/console/go).

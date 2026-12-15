@@ -126,6 +126,27 @@ def _codex_probe(executable):
         child.stdout.close()
 
 
+def _go_cli_probe(executable):
+    response = subprocess.run([executable, "api", "get", "/api/experimental/usage/limits"],
+                              capture_output=True, timeout=8)
+    if response.returncode or len(response.stdout) > 65536:
+        return {}
+    envelope = json.loads(response.stdout)
+    data = envelope.get("data") if isinstance(envelope, dict) else None
+    go = data.get("go") if isinstance(data, dict) else None
+    meters = {}
+    if isinstance(go, dict):
+        for name in ("rolling", "weekly", "monthly"):
+            window = go.get(name)
+            if isinstance(window, dict) and type(window.get("limited")) is bool:
+                milliseconds = window.get("resetsAt")
+                reset = milliseconds / 1000 if type(milliseconds) in (float, int) else None
+                meter = _meter(window.get("percent"), reset, name == "rolling", window["limited"])
+                if meter is not None:
+                    meters[name] = meter
+    return meters
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -157,7 +178,10 @@ def probe(config, provider):
         if provider == "codex" and config.get("codex_executable"):
             return _codex_probe(config["codex_executable"])
         if provider == "opencode-go":
-            return _go_probe(config)
+            if os.environ.get("OPENCODE_GO_API_KEY") or config.get("opencode_go_usage_key_file"):
+                return _go_probe(config)
+            if config.get("opencode_executable"):
+                return _go_cli_probe(config["opencode_executable"])
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
         pass
     return {}
@@ -176,15 +200,26 @@ def quota_failure(event):
         return False
     data = error.get("data")
     data = data if isinstance(data, dict) else {}
+    body = data.get("responseBody")
+    if isinstance(body, str) and len(body) <= 65536:
+        try:
+            nested = json.loads(body)
+            if isinstance(nested, dict) and isinstance(nested.get("error"), dict):
+                error = nested["error"]
+        except ValueError:
+            pass
     code = error.get("code") or data.get("code")
     if code in ("spend_limit_reached", "insufficient_quota", "billing_hard_limit_reached"):
         return False
-    if code == "usage_limit_reached" or error.get("type") == "usage_limit_reached":
+    if (code == "usage_limit_reached"
+            or error.get("type") in ("usage_limit_reached", "GoUsageLimitError")
+            or error.get("codexErrorInfo") == "usageLimitExceeded"):
         return True
     message = error.get("message") or data.get("message")
     return isinstance(message, str) and bool(re.match(
         r"^(?:You(?:['’]ve| have) hit your usage limit\b|(?:OpenCode Go )?5-hour (?:usage )?limit (?:has been )?reached\b"
-        r"|You(?:['’]ve| have) reached (?:your|the) 5-hour (?:usage )?limit\b)",
+        r"|You(?:['’]ve| have) reached (?:your|the) 5-hour (?:usage )?limit\b"
+        r"|Go usage limit exceeded\b)",
         message, re.I,
     ))
 
@@ -217,7 +252,8 @@ class Monitor:
         for provider in providers:
             if (provider == "codex" and not self.config.get("codex_executable")
                     or provider == "opencode-go" and not (
-                        os.environ.get("OPENCODE_GO_API_KEY") or self.config.get("opencode_go_usage_key_file"))):
+                        self.config.get("opencode_executable") or os.environ.get("OPENCODE_GO_API_KEY")
+                        or self.config.get("opencode_go_usage_key_file"))):
                 continue
             future = self.pending.get(provider)
             if future is not None:
