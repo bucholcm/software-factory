@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.7 — 2026-12-16
+
+- Focus follow-up reviews on outstanding findings and changes since the last
+  reviewed revision. New findings require a blocking regression or concrete
+  evidence of a previously missed release blocker. Keep exact-revision testing,
+  review, and screenshot requirements.
+- Preserve review context across fixes, upgrades, and rebases. Send OpenCode
+  review prompts through standard input.
+- Record an allowlisted failure category when an agent explicitly reports
+  failure. Preserve its worktree and wait for an operator to resume. Process
+  failures retain bounded retries, and provider limits retain quota deferrals.
+
 ## 0.1.6 — 2026-12-15
 
 - Monitor Codex and OpenCode Go subscription windows. Let the current model
