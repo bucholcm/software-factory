@@ -397,7 +397,13 @@ class SupervisorTests(unittest.TestCase):
         rejected = {"status": "completed", "review_result": "changes_requested", "reviewed_revision": older_revision}
         attempt_dir = self.state / "jobs" / job["id"] / "reviewing-1-1760000000000000000"
         attempt_dir.mkdir(parents=True)
-        atomic_json(attempt_dir / "completion.json", {"result": rejected})
+        binding = {"pid": 42, "identity": "1" * 64}
+        atomic_json(attempt_dir / "identity.json", binding)
+        atomic_json(attempt_dir / "completion.json", dict(binding, result=rejected))
+        unbound = attempt_dir.with_name("reviewing-2-1760000000000000001")
+        unbound.mkdir()
+        claimed_approval = dict(rejected, review_result="approved")
+        atomic_json(unbound / "completion.json", dict(binding, result=claimed_approval))
         job = supervisor.store.update(job["id"], stage="testing", revision=REVISION, fix_count=1)
         review = self.wait(supervisor, job["id"], "reviewing")
         self.assertEqual("", review["reviewed_revision"])

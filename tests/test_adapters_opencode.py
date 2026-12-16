@@ -152,6 +152,12 @@ class OpenCodeImplementationTests(unittest.TestCase):
         self.assertIn("security or privacy requirements", prompt)
         self.assertNotIn("Inspect the full task diff", prompt)
         self.assertIn("The factory blocks approval if evidence is missing", prompt)
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=completed_response(review_result="approved"))) as agent:
+            _agent(follow_up, self.config(), self.attempt / "result.json")
+        self.assertNotIn("Prior finding", " ".join(agent.call_args.args[0]))
+        self.assertIn("Prior finding", agent.call_args.kwargs["prompt"])
+        self.assertIn("Response schema", agent.call_args.kwargs["prompt"])
 
         follow_up["payload"]["previous_review"] = {"revision": self.base}
         after_approval = _prompt(follow_up)

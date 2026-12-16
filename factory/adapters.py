@@ -379,12 +379,10 @@ def _agent(job, config, result_path):
             core[run_index + 1:run_index + 1] = ["--model", requested_model]
         for path in review_images:
             core += ["--file", str(path)]
-        if review_images:
-            core += ["--"]
-        core.append(prompt + "\nResponse schema: " + json.dumps(SCHEMA))
+        prompt += "\nResponse schema: " + json.dumps(SCHEMA)
         argv = core if review else _seatbelt_opencode_argv(job, result_path, core)
         try:
-            run = run_agent(argv, cwd=job["worktree"], prompt='', env=env, collector=collector,
+            run = run_agent(argv, cwd=job["worktree"], prompt=prompt, env=env, collector=collector,
                             timeout=config.get("agent_timeout_seconds", 900))
         except FileNotFoundError:
             raise ExecutionFailure("agent_executable_missing", phase="agent") from None

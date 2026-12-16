@@ -21,6 +21,13 @@ from .worker import atomic_json, group_exists, process_identity, process_matches
 ACTIVE_STAGES = frozenset({"implementing", "testing", "reviewing", "fixing"})
 
 
+def _receipt_binding(value):
+    if (isinstance(value, dict) and type(value.get("pid")) is int and value["pid"] > 0
+            and isinstance(value.get("identity"), str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"])):
+        return value["pid"], value["identity"]
+    return None
+
+
 class Supervisor:
     """One supervisor per state directory.
 
@@ -172,7 +179,10 @@ class Supervisor:
                           key=lambda path: path.parent.name.rsplit("-", 1)[-1], reverse=True)
         for receipt in receipts:
             completion = self._read_json(receipt)
-            result = sanitize_result(completion.get("result") if completion else None)
+            identity = _receipt_binding(self._read_json(receipt.with_name("identity.json")))
+            if identity is None or _receipt_binding(completion) != identity:
+                continue
+            result = sanitize_result(completion.get("result"))
             revision = result.get("reviewed_revision")
             verdict = result.get("review_result")
             if result["status"] == "completed" and revision and verdict:
@@ -324,16 +334,9 @@ class Supervisor:
             # binds completion, and an earlier receipt must still match it.
             durable_identity = self._read_json(attempt_dir / "identity.json")
 
-            def binding(value):
-                if (isinstance(value, dict) and type(value.get("pid")) is int and value["pid"] > 0
-                        and isinstance(value.get("identity"), str)
-                        and re.fullmatch(r"[0-9a-f]{64}", value["identity"])):
-                    return value["pid"], value["identity"]
-                return None
-
-            durable_binding = binding(durable_identity)
-            if (durable_binding is None or binding(completion) != durable_binding
-                    or (observed_receipt is not None and binding(observed_receipt) != durable_binding)
+            durable_binding = _receipt_binding(durable_identity)
+            if (durable_binding is None or _receipt_binding(completion) != durable_binding
+                    or (observed_receipt is not None and _receipt_binding(observed_receipt) != durable_binding)
                     or (identity is not None and identity.get("pid") != durable_binding[0])):
                 self._block(job, "invalid_worker_completion")
                 return False
