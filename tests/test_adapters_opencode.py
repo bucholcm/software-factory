@@ -8,7 +8,7 @@ import shutil as shutil_module
 from pathlib import Path
 from unittest.mock import patch
 
-from factory.adapters import _agent, _delivery_revision, _extract_agent_json, _requested_model, _seatbelt_opencode_argv
+from factory.adapters import _agent, _delivery_revision, _extract_agent_json, _prompt, _requested_model, _seatbelt_opencode_argv
 from factory.config import git, load
 from factory.evidence import screenshot_digest
 from factory.worker import sanitize_result
@@ -89,12 +89,14 @@ class OpenCodeImplementationTests(unittest.TestCase):
         self.assertIn("--model", agent.call_args.args[0])
         self.assertIn("provider/model", agent.call_args.args[0])
 
-    def test_native_go_limit_is_a_quota_pause_even_when_cli_exits_zero(self):
+    def test_native_go_limit_takes_precedence_over_the_failed_verdict(self):
         def fake_run(*args, **kwargs):
             kwargs["collector"].consume({"type": "error", "error": {
                 "type": "provider.go-limit", "message": "OpenCode Go weekly usage limit reached."
             }})
-            return subprocess.CompletedProcess([], 0, stdout="")
+            return subprocess.CompletedProcess([], 0, stdout=json.dumps({
+                "status": "failed", "failure_kind": "runtime_unavailable",
+            }))
 
         with patch("factory.adapters.run_agent", side_effect=fake_run):
             with self.assertRaisesRegex(RuntimeError, "^provider_quota_wait$"):
@@ -125,8 +127,42 @@ class OpenCodeImplementationTests(unittest.TestCase):
             [], 0, stdout=completed_response(review_result="changes_requested", findings=actionable),
         )):
             _agent(self.job("reviewing"), self.config(), result)
-        self.assertEqual(json.loads(findings_path.read_text()), actionable)
+        self.assertEqual(findings_path.read_text(), previous)
+        self.assertEqual(json.loads((self.attempt / "review-findings.json").read_text()), actionable)
         self.assertEqual(json.loads(result.read_text())["review_result"], "changes_requested")
+
+    def test_follow_up_review_targets_previous_findings_and_subsequent_diff(self):
+        original = self.job("reviewing")
+        original_prompt = _prompt(original)
+        self.assertIn("Inspect the full task diff from " + self.base, original_prompt)
+        self.assertIn("Report only findings that block delivery", original_prompt)
+
+        findings_path = self.attempt / "review-findings.json"
+        findings_path.write_text(json.dumps([{"file": "NOTES.md", "line": 1, "detail": "Prior finding"}]))
+        run(self.repo, "commit", "--allow-empty", "-m", "Follow-up")
+        current = git(self.repo, "rev-parse", "HEAD")
+        follow_up = dict(original, revision=current, payload=dict(original["payload"], previous_review={
+            "revision": self.base, "findings_path": str(findings_path),
+        }))
+        prompt = _prompt(follow_up)
+        self.assertIn("git diff " + self.base + " " + current, prompt)
+        self.assertIn("Prior finding", prompt)
+        self.assertIn("omit any finding that is resolved", prompt)
+        self.assertIn("previously missed release blocker with concrete evidence", prompt)
+        self.assertIn("security or privacy requirements", prompt)
+        self.assertNotIn("Inspect the full task diff", prompt)
+        self.assertIn("The factory blocks approval if evidence is missing", prompt)
+        with patch("factory.adapters.run_agent", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=completed_response(review_result="approved"))) as agent:
+            _agent(follow_up, self.config(), self.attempt / "result.json")
+        self.assertNotIn("Prior finding", " ".join(agent.call_args.args[0]))
+        self.assertIn("Prior finding", agent.call_args.kwargs["prompt"])
+        self.assertIn("Response schema", agent.call_args.kwargs["prompt"])
+
+        follow_up["payload"]["previous_review"] = {"revision": self.base}
+        after_approval = _prompt(follow_up)
+        self.assertIn("git diff " + self.base + " " + current, after_approval)
+        self.assertNotIn("Prior finding", after_approval)
 
     def test_review_approval_requires_evidence_for_the_current_revision(self):
         result = self.attempt / "result.json"

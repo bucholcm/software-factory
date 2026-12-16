@@ -21,6 +21,13 @@ from .worker import atomic_json, group_exists, process_identity, process_matches
 ACTIVE_STAGES = frozenset({"implementing", "testing", "reviewing", "fixing"})
 
 
+def _receipt_binding(value):
+    if (isinstance(value, dict) and type(value.get("pid")) is int and value["pid"] > 0
+            and isinstance(value.get("identity"), str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"])):
+        return value["pid"], value["identity"]
+    return None
+
+
 class Supervisor:
     """One supervisor per state directory.
 
@@ -166,6 +173,25 @@ class Supervisor:
             pass
         return None
 
+    def _legacy_previous_review(self, job):
+        job_dir = self.store.state_dir / "jobs" / job["id"]
+        receipts = sorted(job_dir.glob("reviewing-*-*/completion.json"),
+                          key=lambda path: path.parent.name.rsplit("-", 1)[-1], reverse=True)
+        for receipt in receipts:
+            completion = self._read_json(receipt)
+            identity = _receipt_binding(self._read_json(receipt.with_name("identity.json")))
+            if identity is None or _receipt_binding(completion) != identity:
+                continue
+            result = sanitize_result(completion.get("result"))
+            revision = result.get("reviewed_revision")
+            verdict = result.get("review_result")
+            if result["status"] == "completed" and revision and verdict:
+                previous = {"revision": revision}
+                if verdict == "changes_requested" and job["payload"].get("findings_path"):
+                    previous["findings_path"] = job["payload"]["findings_path"]
+                return previous
+        return None
+
     def _finish(self, job, result):
         result = sanitize_result(result)
         from .reliability import observe
@@ -177,6 +203,12 @@ class Supervisor:
                 reset = self.quota.reset_at(provider, now, exhausted=True)
                 authoritative = self.quota.reported_reset(provider, reset, now)
             self.store.defer_quota(job, provider, reset, authoritative, QUOTA_BLOCKER)
+            return
+        if result.get("blocker") == "agent_reported_failure":
+            observe(self.store, job, result)
+            self.store.update(job["id"], stage="failed", resume_stage=job["stage"], blocker=result["blocker"],
+                              pid=None, process_identity="", attempt_dir="", started_at=0, next_run=0, outcome=result)
+            self.store.event(job["id"], job["stage"], "agent_reported_failure")
             return
         if result["status"] != "completed":
             observe(self.store, job, result)
@@ -228,21 +260,37 @@ class Supervisor:
                 return
             changes.update(stage="testing", revision=result["revision"], tests_passed=False,
                            reviewed_revision="", review_result="")
+            if (stage == "fixing" and job["review_result"] == "changes_requested" and job["reviewed_revision"]
+                    and "previous_review" not in job["payload"] and job["payload"].get("findings_path")):
+                changes["payload"] = dict(job["payload"], previous_review={
+                    "revision": job["reviewed_revision"], "findings_path": job["payload"]["findings_path"],
+                })
         elif stage == "testing":
             if result.get("tests_passed") is not True or result.get("revision") != job["revision"]:
                 self._block(job, "test_gate_failed")
                 return
             changes.update(stage="reviewing", tests_passed=True)
+            if "previous_review" not in job["payload"]:
+                previous = self._legacy_previous_review(job)
+                if previous:
+                    changes["payload"] = dict(job["payload"], previous_review=previous)
         elif stage == "reviewing":
             if result.get("reviewed_revision") != job["revision"] or not job["tests_passed"]:
                 self._block(job, "stale_review")
                 return
             if result.get("review_result") == "approved":
-                changes.update(stage="ready", reviewed_revision=result["reviewed_revision"], review_result="approved")
+                changes.update(stage="ready", reviewed_revision=result["reviewed_revision"], review_result="approved",
+                               payload=dict(job["payload"], previous_review={"revision": result["reviewed_revision"]}))
             elif result.get("review_result") == "changes_requested":
                 if job["fix_count"] >= max(1, int(self.config.get("max_fix_attempts", 3))):
                     self._block(job, "review_fix_limit")
                     return
+                findings = Path(job["attempt_dir"]) / "review-findings.json"
+                if not findings.is_file() and job["payload"].get("findings_path"):
+                    findings = Path(job["payload"]["findings_path"])
+                changes["payload"] = dict(job["payload"], previous_review={
+                    "revision": result["reviewed_revision"], "findings_path": str(findings),
+                })
                 changes.update(stage="fixing", fix_count=job["fix_count"] + 1, tests_passed=False,
                                review_result="changes_requested", reviewed_revision=result["reviewed_revision"])
             else:
@@ -286,16 +334,9 @@ class Supervisor:
             # binds completion, and an earlier receipt must still match it.
             durable_identity = self._read_json(attempt_dir / "identity.json")
 
-            def binding(value):
-                if (isinstance(value, dict) and type(value.get("pid")) is int and value["pid"] > 0
-                        and isinstance(value.get("identity"), str)
-                        and re.fullmatch(r"[0-9a-f]{64}", value["identity"])):
-                    return value["pid"], value["identity"]
-                return None
-
-            durable_binding = binding(durable_identity)
-            if (durable_binding is None or binding(completion) != durable_binding
-                    or (observed_receipt is not None and binding(observed_receipt) != durable_binding)
+            durable_binding = _receipt_binding(durable_identity)
+            if (durable_binding is None or _receipt_binding(completion) != durable_binding
+                    or (observed_receipt is not None and _receipt_binding(observed_receipt) != durable_binding)
                     or (identity is not None and identity.get("pid") != durable_binding[0])):
                 self._block(job, "invalid_worker_completion")
                 return False

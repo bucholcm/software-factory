@@ -18,6 +18,8 @@ import time
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+AGENT_FAILURE_KINDS = ("scope_conflict", "missing_dependency", "verification_failed",
+                       "runtime_unavailable", "incomplete", "unknown")
 
 
 def atomic_json(path: str | Path, value: dict):
@@ -105,6 +107,9 @@ def sanitize_result(value) -> dict:
         for key in ("command_index", "exit_code"):
             if type(diagnostic.get(key)) is int and (0 if key == "command_index" else -65536) <= diagnostic[key] <= 65536:
                 safe[key] = diagnostic[key]
+        kind = diagnostic.get("failure_kind")
+        if value.get("blocker") == "agent_reported_failure" and kind in AGENT_FAILURE_KINDS:
+            safe["failure_kind"] = kind
         if safe:
             result["diagnostic"] = safe
     if isinstance(value.get("runtime_session_id"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", value["runtime_session_id"]):

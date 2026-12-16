@@ -160,7 +160,11 @@ def render(snapshot, project, *, color=False, now=None, show_all=False):
         if delivery:
             lines += [f"  Delivered via PR {delivery['pr']} · {delivery['revision'][:12]}"]
         elif job.get("blocker") and progress.get("activity") not in {"completed", "quota_wait"}:
-            lines += [tint("  Blocker: " + job["blocker"], "33"), ""]
+            lines.append(tint("  Blocker: " + job["blocker"], "33"))
+            failure_kind = job.get("diagnostic", {}).get("failure_kind")
+            if failure_kind:
+                lines.append("  Agent report: " + failure_kind.replace("_", " "))
+            lines.append("")
         if progress.get("activity", "").startswith("orphaned_worker"):
             lines += [tint("  Wrapper is gone; its owned process group is still alive.", "33")]
         if progress.get("activity", "").endswith("supervisor_unavailable") and (progress.get("worker_alive") or progress.get("owned_group_alive")):
