@@ -166,6 +166,22 @@ class Supervisor:
             pass
         return None
 
+    def _legacy_previous_review(self, job):
+        job_dir = self.store.state_dir / "jobs" / job["id"]
+        receipts = sorted(job_dir.glob("reviewing-*-*/completion.json"),
+                          key=lambda path: path.parent.name.rsplit("-", 1)[-1], reverse=True)
+        for receipt in receipts:
+            completion = self._read_json(receipt)
+            result = sanitize_result(completion.get("result") if completion else None)
+            revision = result.get("reviewed_revision")
+            verdict = result.get("review_result")
+            if result["status"] == "completed" and revision and verdict:
+                previous = {"revision": revision}
+                if verdict == "changes_requested" and job["payload"].get("findings_path"):
+                    previous["findings_path"] = job["payload"]["findings_path"]
+                return previous
+        return None
+
     def _finish(self, job, result):
         result = sanitize_result(result)
         from .reliability import observe
@@ -177,6 +193,12 @@ class Supervisor:
                 reset = self.quota.reset_at(provider, now, exhausted=True)
                 authoritative = self.quota.reported_reset(provider, reset, now)
             self.store.defer_quota(job, provider, reset, authoritative, QUOTA_BLOCKER)
+            return
+        if result.get("blocker") == "agent_reported_failure":
+            observe(self.store, job, result)
+            self.store.update(job["id"], stage="failed", resume_stage=job["stage"], blocker=result["blocker"],
+                              pid=None, process_identity="", attempt_dir="", started_at=0, next_run=0, outcome=result)
+            self.store.event(job["id"], job["stage"], "agent_reported_failure")
             return
         if result["status"] != "completed":
             observe(self.store, job, result)
@@ -228,21 +250,37 @@ class Supervisor:
                 return
             changes.update(stage="testing", revision=result["revision"], tests_passed=False,
                            reviewed_revision="", review_result="")
+            if (stage == "fixing" and job["review_result"] == "changes_requested" and job["reviewed_revision"]
+                    and "previous_review" not in job["payload"] and job["payload"].get("findings_path")):
+                changes["payload"] = dict(job["payload"], previous_review={
+                    "revision": job["reviewed_revision"], "findings_path": job["payload"]["findings_path"],
+                })
         elif stage == "testing":
             if result.get("tests_passed") is not True or result.get("revision") != job["revision"]:
                 self._block(job, "test_gate_failed")
                 return
             changes.update(stage="reviewing", tests_passed=True)
+            if "previous_review" not in job["payload"]:
+                previous = self._legacy_previous_review(job)
+                if previous:
+                    changes["payload"] = dict(job["payload"], previous_review=previous)
         elif stage == "reviewing":
             if result.get("reviewed_revision") != job["revision"] or not job["tests_passed"]:
                 self._block(job, "stale_review")
                 return
             if result.get("review_result") == "approved":
-                changes.update(stage="ready", reviewed_revision=result["reviewed_revision"], review_result="approved")
+                changes.update(stage="ready", reviewed_revision=result["reviewed_revision"], review_result="approved",
+                               payload=dict(job["payload"], previous_review={"revision": result["reviewed_revision"]}))
             elif result.get("review_result") == "changes_requested":
                 if job["fix_count"] >= max(1, int(self.config.get("max_fix_attempts", 3))):
                     self._block(job, "review_fix_limit")
                     return
+                findings = Path(job["attempt_dir"]) / "review-findings.json"
+                if not findings.is_file() and job["payload"].get("findings_path"):
+                    findings = Path(job["payload"]["findings_path"])
+                changes["payload"] = dict(job["payload"], previous_review={
+                    "revision": result["reviewed_revision"], "findings_path": str(findings),
+                })
                 changes.update(stage="fixing", fix_count=job["fix_count"] + 1, tests_passed=False,
                                review_result="changes_requested", reviewed_revision=result["reviewed_revision"])
             else:

@@ -364,16 +364,58 @@ class SupervisorTests(unittest.TestCase):
         def builder(job, path):
             result = result_for(job)
             if job["stage"] == "reviewing":
-                reviews.append(job["fix_count"])
+                previous = job["payload"].get("previous_review")
+                reviews.append((job["fix_count"], job["reviewed_revision"], previous))
                 if job["fix_count"] == 0:
                     result["review_result"] = "changes_requested"
+                    (path.parent / "review-findings.json").write_text("[]")
+                else:
+                    result["reviewed_revision"] = job["revision"]
+            elif job["fix_count"] > 0:
+                result["revision"] = "b" * 40
             return command_for(result, path)
         supervisor = self.supervisor(builder)
         job = self.enqueue(supervisor)
         ready = self.wait(supervisor, job["id"], "ready")
-        self.assertEqual([0, 1], reviews)
+        self.assertEqual((0, "", None), reviews[0])
+        self.assertEqual((1, ""), reviews[1][:2])
+        previous_review = reviews[1][2]
+        self.assertEqual(REVISION, previous_review["revision"])
+        self.assertTrue(Path(previous_review["findings_path"]).is_file())
+        self.assertEqual({"revision": "b" * 40}, ready["payload"]["previous_review"])
         self.assertEqual(1, ready["fix_count"])
         self.assertTrue(ready["tests_passed"])
+
+    def test_legacy_job_testing_after_a_review_fix_recovers_previous_findings(self):
+        supervisor = self.supervisor()
+        findings = self.root / "legacy-findings.json"
+        findings.write_text("[]")
+        job = supervisor.store.enqueue("legacy-task", self.root, "test-branch", "fake", {
+            "findings_path": str(findings),
+        })
+        older_revision = "b" * 40
+        rejected = {"status": "completed", "review_result": "changes_requested", "reviewed_revision": older_revision}
+        attempt_dir = self.state / "jobs" / job["id"] / "reviewing-1-1760000000000000000"
+        attempt_dir.mkdir(parents=True)
+        atomic_json(attempt_dir / "completion.json", {"result": rejected})
+        job = supervisor.store.update(job["id"], stage="testing", revision=REVISION, fix_count=1)
+        review = self.wait(supervisor, job["id"], "reviewing")
+        self.assertEqual("", review["reviewed_revision"])
+        self.assertEqual({"revision": older_revision, "findings_path": str(findings)},
+                         review["payload"]["previous_review"])
+
+    def test_agent_reported_failure_records_diagnostic_without_retry(self):
+        counter = self.root / "agent-starts"
+        failure = {"status": "failed", "blocker": "agent_reported_failure",
+                   "diagnostic": {"phase": "agent", "failure_kind": "verification_failed"}}
+        supervisor = self.supervisor(lambda job, path: command_for(failure, path, counter=counter))
+        job = self.enqueue(supervisor)
+        failed = self.wait(supervisor, job["id"], "failed")
+        supervisor.tick()
+        self.assertEqual(failure, failed["outcome"])
+        self.assertEqual(1, failed["attempt"])
+        self.assertEqual("implementing", failed["resume_stage"])
+        self.assertEqual("run\n", counter.read_text())
 
     def test_deterministic_test_failure_requests_fix_then_retests(self):
         stages = []

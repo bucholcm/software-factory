@@ -45,6 +45,7 @@ def public_jobs(jobs):
                                 else "provide_screenshot_evidence_then_resume" if value["blocker"] == "screenshot_evidence_missing"
                                 else "repair_project_environment_then_resume" if value["blocker"].startswith("environment_")
                                 else "await_quota_reset" if value["blocker"] == QUOTA_BLOCKER
+                                else "inspect_worktree_and_agent_failure" if value["blocker"] == "agent_reported_failure"
                                 else "await_runtime_recovery" if value["blocker"]
                                 else "await_task" if value["stage"] == "integrated" else value["stage"])
     return values

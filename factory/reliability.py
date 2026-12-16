@@ -64,7 +64,8 @@ def report(config):
             valid = []
             for row in rows:
                 item = dict(row)
-                item["diagnostic"] = sanitize_result({"status": "failed", "diagnostic": json.loads(item["diagnostic"]) }).get("diagnostic", {})
+                item["diagnostic"] = sanitize_result({"status": "failed", "blocker": item["blocker"],
+                                                      "diagnostic": json.loads(item["diagnostic"])}).get("diagnostic", {})
                 # Source databases are inputs; reject any unrecognized free text.
                 if (item["stage"] not in {"implementing", "fixing", "testing", "reviewing"}
                         or not re.fullmatch(r"[a-z_]{1,64}", item["blocker"])

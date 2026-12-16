@@ -187,11 +187,17 @@ class EnvironmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ExecutionFailure, 'agent_result_missing'):
                 _agent(self.job, config, attempt / 'result.json')
         def failed(*args, **kwargs):
-            (attempt / 'native-result.json').write_text(json.dumps({'status': 'failed', 'question': 'synthetic-private'}))
+            raw = {'status': 'failed', 'question': 'synthetic-private', 'failure_kind': 'verification_failed'}
+            (attempt / 'native-result.json').write_text(json.dumps(raw))
             return subprocess.CompletedProcess([], 0)
         with patch('factory.adapters.run_agent', side_effect=failed):
             _agent(self.job, config, attempt / 'result.json')
-        self.assertEqual({'status': 'failed', 'blocker': 'agent_reported_failure'}, json.loads((attempt / 'result.json').read_text()))
+        result = json.loads((attempt / 'result.json').read_text())
+        self.assertEqual({'status': 'failed', 'blocker': 'agent_reported_failure',
+                          'diagnostic': {'phase': 'agent', 'exit_code': 0, 'failure_kind': 'verification_failed'}}, result)
+        self.assertEqual(result, sanitize_result(result))
+        result['diagnostic']['failure_kind'] = 'synthetic-private'
+        self.assertNotIn('failure_kind', sanitize_result(result)['diagnostic'])
         self.assertFalse((attempt / 'native-result.json').exists())
 
 

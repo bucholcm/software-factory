@@ -77,7 +77,20 @@ the second should pass. When automation is infeasible, document the reason,
 the steps to reproduce, and the expected result so the check can be repeated.
 
 Independent review checks that the regression covers the reported failure and
-will run again. Missing or ineffective coverage is grounds to request changes.
+will run again. Missing or ineffective coverage can block delivery.
+
+The first review covers the full task diff and reports issues that block
+delivery under the agreed requirements. A follow-up review checks the previous
+findings and the diff since the last reviewed revision. Resolved findings
+stay closed. A new finding must identify a blocking regression in that diff
+or a previously missed release blocker with concrete evidence under the
+original correctness, security, or privacy requirements. The current revision
+still needs its own passing test and review receipts and applicable screenshots.
+
+When an agent explicitly returns a failed result, the supervisor preserves its
+worktree and records a fixed failure category when available. Inspect the
+reported category and the worktree before resuming the job. Process failures
+still use bounded retries, and provider limits still use the quota scheduler.
 
 ### Subscription limits
 
